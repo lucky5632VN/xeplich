@@ -1,0 +1,156 @@
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+
+class TimetableEntry(Base):
+    """Một tiết được xếp trong thời khoá biểu của một tuần."""
+
+    __tablename__ = "timetable_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "school_week_id",
+            "weekday",
+            "period_id",
+            "teacher_id",
+            name="uq_timetable_week_day_period_teacher",
+        ),
+        UniqueConstraint(
+            "school_week_id",
+            "weekday",
+            "period_id",
+            "class_id",
+            name="uq_timetable_week_day_period_class",
+        ),
+        Index(
+            "uq_timetable_week_day_period_room_not_null",
+            "school_week_id",
+            "weekday",
+            "period_id",
+            "room_id",
+            unique=True,
+            sqlite_where=text("room_id IS NOT NULL"),
+            postgresql_where=text("room_id IS NOT NULL"),
+        ),
+        Index("ix_timetable_week_teacher", "school_week_id", "teacher_id"),
+        Index("ix_timetable_week_class", "school_week_id", "class_id"),
+        Index("ix_timetable_week_room", "school_week_id", "room_id"),
+        Index("ix_timetable_week_day_period", "school_week_id", "weekday", "period_id"),
+        CheckConstraint("weekday BETWEEN 2 AND 8", name="ck_timetable_entries_weekday_range"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)  # 2..7, 8=Chủ Nhật
+    period_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("periods.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("classes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    teacher_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("teachers.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    room_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("rooms.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TeacherUnavailability(Base):
+    """Lịch bận của giáo viên (theo thứ, có thể chỉ định tiết hoặc cả ngày nếu period_id NULL)."""
+
+    __tablename__ = "teacher_unavailability"
+    __table_args__ = (
+        CheckConstraint(
+            "weekday BETWEEN 2 AND 8",
+            name="ck_teacher_unavailability_weekday_range",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')",
+            name="ck_teacher_unavailability_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    teacher_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("teachers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
+    period_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("periods.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="approved",
+        nullable=False,
+    )  # 'pending' | 'approved' | 'rejected'
+
+
+class TimetableChangeLog(Base):
+    """Lịch sử thay đổi thời khoá biểu theo tuần."""
+
+    __tablename__ = "timetable_change_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    before_data: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+    after_data: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+

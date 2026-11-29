@@ -1,0 +1,90 @@
+# Giả định và Quyết định Thiết kế (`assumptions.md`)
+
+Tài liệu này ghi lại các giả định và quyết định kỹ thuật đã được thống nhất trong quá trình phát triển hệ thống.
+
+## 1. Cấu hình động — Không hard-code số liệu
+
+- Toàn bộ số giáo viên, số lớp, số môn, số buổi học (`schedule_sessions`), số tiết mỗi buổi (`periods`), khung giờ, và tuần học (`school_weeks`) đều được lưu trong database và cấu hình qua giao diện quản trị.
+- Các ngưỡng và tuỳ chọn vận hành toàn cục được lưu trong bảng `system_settings` (dạng `key` / `value` JSON hoặc chuỗi), bao gồm:
+  - `active_weekdays`: danh sách các thứ học trong tuần (mặc định `[2, 3, 4, 5, 6, 7]`; có thể bật `8` cho Chủ Nhật).
+  - `max_consecutive_periods`: ngưỡng cảnh báo mềm số tiết dạy liên tiếp tối đa trong một buổi của GV.
+  - `enable_rooms`: bật/tắt tính năng phòng học.
+  - `require_unavailability_approval`: lịch bận do GV khai báo có cần admin duyệt trước khi có hiệu lực hay không.
+  - `solver_timeout_seconds`: thời gian chạy tối đa của bộ giải tự động (mặc định 30 giây).
+
+## 2. Quy ước ngày, thứ và tuần học
+
+- **Thứ trong tuần (`weekday`):** Lưu dạng số nguyên:
+  - Thứ 2 = `2`, Thứ 3 = `3`, ..., Thứ 7 = `7`, Chủ Nhật = `8`.
+  - Chủ Nhật (`8`) chỉ được sử dụng khi bật trong `system_settings`.
+- **Tuần học (`school_weeks`):**
+  - `start_date` bắt buộc phải là **Thứ 2** (`date.weekday() == 0` theo chuẩn Python). Hàm tính ngày cụ thể trong `app/utils/date_utils.py` kiểm tra điều kiện này và raise `ValueError` nếu vi phạm.
+  - Ngày cụ thể của một tiết học được tính bằng: `start_date + timedelta(days=weekday - 2)`.
+
+## 3. Buổi học, Tiết học và Tiết liên tiếp
+
+- Tên model cho buổi học là `ScheduleSession` (bảng `schedule_sessions`) để tránh trùng tên với `sqlalchemy.orm.Session`.
+- Tên model cho lớp học là `SchoolClass` (bảng `classes`) để tránh trùng từ khoá `class` của Python.
+- Một GV có thể dạy cả buổi sáng và buổi chiều trong cùng một ngày. Tiết 3 sáng và tiết 3 chiều thuộc 2 `period_id` khác nhau nên không xung đột.
+- Cảnh báo mềm "GV dạy quá nhiều tiết liên tiếp" chỉ tính trong phạm vi **cùng một buổi** (giữa buổi sáng và buổi chiều có khoảng nghỉ trưa nên không tính là liên tiếp).
+
+## 4. Phòng học (Tuỳ chọn)
+
+- Hệ thống hoạt động đầy đủ khi chưa nhập phòng học nào (`rooms` trống hoặc `room_id` là `NULL`).
+- Lớp có thể có `default_room_id`; phân công (`assignments`) có thể có `room_id` riêng cho môn cần phòng chuyên biệt.
+- Trong `timetable_entries`, `room_id` là `NULL` nếu không gán phòng.
+
+## 5. Ràng buộc toàn vẹn ở mức Database
+
+### `timetable_entries`
+- `UNIQUE (school_week_id, weekday, period_id, teacher_id)`: một GV không thể dạy 2 lớp cùng một tiết trong cùng tuần/thứ.
+- `UNIQUE (school_week_id, weekday, period_id, class_id)`: một lớp không thể học 2 môn cùng một tiết trong cùng tuần/thứ.
+- **Partial Unique Index cho `room_id`:** `(school_week_id, weekday, period_id, room_id) WHERE room_id IS NOT NULL`, khai báo đồng thời cho cả PostgreSQL (`postgresql_where`) và SQLite (`sqlite_where`). Nhờ đó nhiều tiết không gán phòng (`room_id IS NULL`) vẫn hợp lệ, còn khi đã gán phòng thì không thể trùng phòng.
+
+### Chính sách xoá (`ON DELETE RESTRICT`)
+- `timetable_entries` (`teacher_id`, `class_id`, `subject_id`): dùng `RESTRICT` để không cho phép xoá GV, lớp học hoặc môn học đang có tiết trong TKB.
+- `assignments` (`class_id`, `subject_id`, `teacher_id`) và `class_subject_requirements` (`class_id`, `subject_id`): dùng `RESTRICT` áp dụng cho **mọi phân công và yêu cầu môn học, kể cả khi chưa có TKB (`timetable_entries`)**, nhằm tránh xoá nhầm dữ liệu gốc làm mất phân công hoặc yêu cầu môn học đang thiết lập.
+- **Quy trình admin cần thực hiện trước khi xoá một thực thể gốc (Giáo viên / Lớp học / Môn học):**
+  1. **Ưu tiên ngừng kích hoạt (soft-deactivate):** Với Giáo viên và Lớp học đã có lịch sử TKB các tuần trước, admin nên chuyển `is_active = false` thay vì xoá cứng để bảo toàn lịch sử TKB và thống kê số tiết đã dạy. Mọi bộ kiểm tra xung đột và bộ xếp tự động phải bỏ qua các thực thể có `is_active = false` khi xếp tuần mới.
+  2. **Nếu bắt buộc xoá cứng (nhập nhầm dữ liệu):**
+     - Bước 1: Xoá hoặc điều chỉnh các tiết liên quan trong `timetable_entries` (gỡ tiết khỏi TKB của các tuần có tham chiếu).
+     - Bước 2: Xoá hoặc chuyển người/lớp/môn khác trong `assignments` (phân công giảng dạy).
+     - Bước 3: Xoá yêu cầu môn học tương ứng trong `class_subject_requirements` (nếu xoá Lớp hoặc Môn).
+     - Bước 4: Thực hiện xoá Giáo viên / Lớp học / Môn học. Nếu vẫn còn bất kỳ bản ghi nào tham chiếu, database sẽ từ chối (`IntegrityError` / `RESTRICT`).
+
+### Ràng buộc `CHECK` & Index bổ sung
+- `weekday BETWEEN 2 AND 8` trên `timetable_entries` và `teacher_unavailability`.
+- `users.role IN ('admin', 'teacher')`.
+- `teacher_unavailability.status IN ('pending', 'approved', 'rejected')`.
+- Các trường định mức/số tiết không âm: `teachers.max_periods_per_week >= 0`, `teachers.max_periods_per_day >= 0`, `class_subject_requirements.periods_per_week >= 0`.
+- Index bổ sung cho truy vấn ngược: `teacher_subjects(subject_id)` và `assignments(teacher_id)`.
+
+## 6. Thống kê giáo viên
+
+- Thống kê số buổi và số tiết đã dạy **tính đến hết ngày hôm nay** (`ngày cụ thể của tiết <= today`).
+- Hiển thị thêm **số tiết còn lại trong tuần** hiện tại (các tiết có `ngày > today` trong tuần đang xét).
+- Ở giai đoạn hiện tại, thống kê tính theo số buổi và số tiết (chưa tính quy đổi theo giờ).
+
+## 7. Bảo mật & Xác thực
+
+- Mật khẩu được băm bằng thuật toán **Argon2** thông qua thư viện `argon2-cffi`. Hiện tại chưa triển khai `check_needs_rehash` tự động cập nhật hash khi đăng nhập; cần bổ sung nếu thay đổi tham số Argon2 trong tương lai.
+- Xác thực API sử dụng JWT (Bearer token), đọc `JWT_SECRET` (bắt buộc `>= 32` ký tự, không hard-code) và `JWT_EXPIRE_MINUTES` (mặc định `480` phút = 8 giờ) từ biến môi trường / `.env`. Khi giải mã token bắt buộc phải có đầy đủ các claim `exp`, `sub`, `iat`.
+- Khi `username` không tồn tại lúc đăng nhập, hệ thống vẫn chạy `verify_password` một lần với `DUMMY_PASSWORD_HASH` (tạo từ cùng tham số `PasswordHasher` của Argon2 với hash thật) để giảm chênh lệch thời gian phản hồi, đồng thời trả cùng thông báo lỗi và mã HTTP `401` như trường hợp sai mật khẩu.
+- `get_current_user` kiểm tra lại trạng thái `is_active` trong database ở mỗi request; tài khoản bị vô hiệu hoá (`is_active = false`) sẽ nhận HTTP `401` ở mọi endpoint (kể cả `/auth/me`).
+- **Rate-limit đăng nhập:** Bộ đếm lưu trong bộ nhớ (`LoginRateLimiter`) áp dụng 2 ngưỡng trong cửa sổ trượt 15 phút: 5 lần sai theo cặp `(IP, username)` và 100 lần sai theo `IP` (đăng nhập thành công không reset bộ đếm), vượt ngưỡng trả HTTP `429` kèm header `Retry-After`.
+  - **Trade-off NAT trường học:** Nhiều giáo viên dùng chung mạng Wi-Fi/LAN của trường thường chia sẻ cùng 1 IP public (NAT). Ngưỡng theo IP được đặt ở mức 100 lần/15 phút để tránh một số ít người gõ nhầm làm khoá oan toàn bộ giáo viên khác, trong khi ngưỡng 5 lần/15 phút theo `(IP, username)` vẫn chặn hiệu quả việc dò mật khẩu từng tài khoản.
+  - Đây là **giải pháp tạm thời, chỉ phù hợp khi chạy 1 worker**; khi triển khai nhiều worker hoặc đa instance cần chuyển sang Redis/store dùng chung.
+- Không lưu thông tin nhạy cảm không cần thiết (số điện thoại, CCCD...) của giáo viên. Không trả về `password_hash` qua bất kỳ API nào.
+
+## 8. Tương thích SQLite & PostgreSQL
+
+- Môi trường phát triển sử dụng SQLite (`sqlite:///./timetable.db`).
+- Các model sử dụng kiểu dữ liệu chuẩn của SQLAlchemy 2.0 (`Integer`, `String`, `Boolean`, `Date`, `DateTime`, `Time`, `Text`, `JSON`) để có thể chuyển sang PostgreSQL bằng cách thay đổi `DATABASE_URL` và chạy Alembic migration.
+- **Lưu ý kiểm thử migration trên PostgreSQL:** Các migration hiện tại (bao gồm `59694eae905a_add_restrict_fk_checks_and_indexes.py`) và các tên constraint FK trong `batch_alter_table` mới chỉ được kiểm tra thực tế trên SQLite, chưa được kiểm tra trên PostgreSQL. Cần chạy thử `alembic upgrade head` trên một database PostgreSQL trống trước khi chuyển đổi môi trường sang PostgreSQL (vì tên FK tự sinh mặc định của PostgreSQL có thể khác với quy ước đặt tên trong migration khi `drop_constraint`).
+
+## 9. Tiêu chí hoàn thành Bước 1 (Models & Migration đầu tiên)
+
+- Toàn bộ bộ test `pytest` (unit + integration) đều PASS.
+- `alembic upgrade head`, `alembic downgrade -1`, `alembic upgrade head`, và `alembic check` chạy thành công trên SQLite.
+- Không còn warning nào phát sinh từ `alembic` khi chạy `pytest -v -W default`.
+
