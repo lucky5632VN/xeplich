@@ -172,27 +172,27 @@ export function checkTimetableConflictsClient(
   }
 
   if (period && schoolClass && subject) {
-    const sameSessionCount =
-      1 +
-      others.filter((e) => {
-        if (
-          e.class_id !== candidate.classId ||
-          e.subject_id !== candidate.subjectId ||
-          e.weekday !== candidate.weekday
-        ) {
-          return false;
-        }
-        const ep = periodsById[e.period_id];
-        return ep?.session_id === period.session_id;
-      }).length;
+    const daySubjectEntries = others.filter(
+      (e) =>
+        e.class_id === candidate.classId &&
+        e.subject_id === candidate.subjectId &&
+        e.weekday === candidate.weekday
+    );
+    const totalDayForSubject = 1 + daySubjectEntries.length;
+    const sessionsUsed = new Set<number>([period.session_id]);
+    for (const e of daySubjectEntries) {
+      const ep = periodsById[e.period_id];
+      if (ep) sessionsUsed.add(ep.session_id);
+    }
 
-    if (sameSessionCount >= 2) {
+    if (totalDayForSubject >= 2 && sessionsUsed.size === 1) {
       softWarnings.push({
         code: "SUBJECT_CONCENTRATED_IN_ONE_SESSION",
-        message: `Môn ${subject.name} của lớp ${schoolClass.name} có ${sameSessionCount} tiết dồn vào cùng một buổi.`,
+        message: `Môn ${subject.name} của lớp ${schoolClass.name} có toàn bộ ${totalDayForSubject} tiết trong ngày dồn vào một buổi.`,
       });
     }
   }
 
   return { hardErrors, softWarnings };
 }
+

@@ -260,7 +260,7 @@ def check_timetable_conflicts(
                     )
                 )
 
-    # Cảnh báo mềm: một môn của lớp dồn >= 2 tiết vào cùng một buổi trong ngày
+    # Cảnh báo mềm: toàn bộ tiết của một môn của lớp trong một ngày nằm trong một buổi (và có >= 2 tiết)
     if period is not None and school_class is not None and subject is not None:
         same_class_subject_day_entries = [
             e
@@ -269,18 +269,19 @@ def check_timetable_conflicts(
             and e.subject_id == candidate.subject_id
             and e.weekday == candidate.weekday
         ]
-        same_session_count = 1
+        total_day_for_subject = 1 + len(same_class_subject_day_entries)
+        sessions_used: set[int] = {period.session_id}
         for e in same_class_subject_day_entries:
             ep = periods_by_id.get(e.period_id)
-            if ep is not None and ep.session_id == period.session_id:
-                same_session_count += 1
-        if same_session_count >= 2:
+            if ep is not None:
+                sessions_used.add(ep.session_id)
+        if total_day_for_subject >= 2 and len(sessions_used) == 1:
             soft_warnings.append(
                 ConflictIssue(
                     code="SUBJECT_CONCENTRATED_IN_ONE_SESSION",
                     message=(
-                        f"Môn {subject.name} của lớp {school_class.name} có {same_session_count} tiết "
-                        f"dồn vào cùng một buổi trong ngày."
+                        f"Môn {subject.name} của lớp {school_class.name} có toàn bộ {total_day_for_subject} tiết "
+                        f"trong ngày dồn vào một buổi."
                     ),
                 )
             )

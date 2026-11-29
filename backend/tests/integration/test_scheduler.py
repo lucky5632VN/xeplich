@@ -122,3 +122,31 @@ def test_auto_schedule_endpoint_generates_valid_timetable_and_logs_history(
         logs = db.query(TimetableChangeLog).filter(TimetableChangeLog.action == "auto_generate").all()
         assert len(logs) == 1
 
+
+def test_auto_schedule_calls_conflict_checker_before_saving(
+    scheduler_env: tuple[TestClient, str, int, sessionmaker[Session]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, token, w1_id, _ = scheduler_env
+    headers = {"Authorization": f"Bearer {token}"}
+
+    call_count = 0
+    from app.api.v1 import scheduler as scheduler_module
+
+    original_validate = scheduler_module.validate_candidate
+
+    def _spy_validate(ctx, candidate):  # type: ignore[no-untyped-def]
+        nonlocal call_count
+        call_count += 1
+        return original_validate(ctx, candidate)
+
+    monkeypatch.setattr(scheduler_module, "validate_candidate", _spy_validate)
+
+    resp = client.post(
+        f"/api/v1/school-weeks/{w1_id}/timetable/auto",
+        json={"scope": "both", "timeout_seconds": 15},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    assert call_count == resp.json()["created_count"] == 16
+

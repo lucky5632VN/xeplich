@@ -118,3 +118,18 @@ def test_soft_warnings_day_week_consecutive_and_same_session() -> None:
     assert "EXCEEDS_MAX_CONSECUTIVE_PERIODS" in warn_codes
     assert "SUBJECT_CONCENTRATED_IN_ONE_SESSION" in warn_codes
 
+
+def test_subject_spread_across_morning_and_afternoon_has_no_concentration_warning() -> None:
+    teachers, classes, subjects, periods, assigned, config = _base_fixtures()
+    # Lớp 1 có 2 tiết Toán buổi sáng (period 1, 2) và thêm 1 tiết Toán buổi chiều (period 10) trong cùng Thứ 2
+    existing = [
+        ExistingEntry(id=1, weekday=2, period_id=1, class_id=1, subject_id=1, teacher_id=1),
+        ExistingEntry(id=2, weekday=2, period_id=2, class_id=1, subject_id=1, teacher_id=1),
+    ]
+    res = check_timetable_conflicts(
+        CandidateEntry(None, 1, weekday=2, period_id=10, class_id=1, subject_id=1, teacher_id=1),
+        existing, teachers, classes, subjects, periods, [], assigned, config,
+    )
+    assert not res.has_hard_errors
+    assert not any(w.code == "SUBJECT_CONCENTRATED_IN_ONE_SESSION" for w in res.soft_warnings)
+

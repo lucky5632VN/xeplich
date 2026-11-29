@@ -69,4 +69,29 @@ describe("checkTimetableConflictsClient", () => {
     expect(warnCodes).toContain("EXCEEDS_MAX_CONSECUTIVE_PERIODS");
     expect(warnCodes).toContain("SUBJECT_CONCENTRATED_IN_ONE_SESSION");
   });
+
+  it("không cảnh báo dồn tiết khi môn học có tiết rải cả sáng và chiều trong ngày", () => {
+    const periodsWithAfternoon: Record<number, Period> = {
+      ...periods,
+      10: { id: 10, session_id: 2, index_in_session: 1, start_time: "13:30", end_time: "14:15" },
+    };
+    const existing: TimetableEntry[] = [
+      { id: 1, school_week_id: 1, weekday: 2, period_id: 1, class_id: 1, subject_id: 1, teacher_id: 1, room_id: null, is_locked: false, note: null },
+      { id: 2, school_week_id: 1, weekday: 2, period_id: 2, class_id: 1, subject_id: 1, teacher_id: 1, room_id: null, is_locked: false, note: null },
+    ];
+    const res = checkTimetableConflictsClient(
+      { weekday: 2, periodId: 10, classId: 1, subjectId: 1, teacherId: 1, roomId: null },
+      existing,
+      teachers,
+      classes,
+      subjects,
+      periodsWithAfternoon,
+      [],
+      [{ id: 1, class_id: 1, subject_id: 1, teacher_id: 1, room_id: null }],
+      settings
+    );
+    expect(res.hardErrors).toHaveLength(0);
+    expect(res.softWarnings.map((w) => w.code)).not.toContain("SUBJECT_CONCENTRATED_IN_ONE_SESSION");
+  });
 });
+
