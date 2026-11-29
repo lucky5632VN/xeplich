@@ -88,3 +88,7 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 - `alembic upgrade head`, `alembic downgrade -1`, `alembic upgrade head`, và `alembic check` chạy thành công trên SQLite.
 - Không còn warning nào phát sinh từ `alembic` khi chạy `pytest -v -W default`.
 
+## 10. Kiểm tra G2 (Config, Security, Auth) theo mục 5.9 và mục 11
+
+- Đã đối chiếu và đáp ứng đủ: Argon2 (`argon2-cffi==25.1.0`), `PyJWT==2.15.1`, `JWT_SECRET` bắt buộc `>= 32` ký tự, `JWT_EXPIRE_MINUTES=480`, `decode_access_token` yêu cầu `["exp", "sub", "iat"]` và chặn `alg=none`, `verify_password` bắt `VerificationError` và `InvalidHashError` có log warning, `DUMMY_PASSWORD_HASH` cùng tham số Argon2, sai username/password trả cùng message `401`, `is_active=false` trả `401` ở mọi endpoint kể cả khi đúng mật khẩu, `get_current_user`/`require_admin` đọc lại `is_active` và `role` từ DB mỗi request, rate-limit `5/15 phút` theo `(IP, username)` và `100/15 phút` theo IP kèm `Retry-After` và dọn key rỗng.
+

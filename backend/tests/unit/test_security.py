@@ -78,14 +78,18 @@ def test_decode_token_rejects_alg_none() -> None:
         decode_access_token(token)
 
 
-def test_decode_token_rejects_missing_exp_claim() -> None:
+@pytest.mark.parametrize("missing_claim", ["exp", "sub", "iat"])
+def test_decode_token_rejects_missing_required_claim(missing_claim: str) -> None:
     now = datetime.now(timezone.utc)
+    claims: dict[str, object] = {
+        "sub": "1",
+        "role": "admin",
+        "iat": now,
+        "exp": now + timedelta(minutes=15),
+    }
+    claims.pop(missing_claim)
     token = jwt.encode(
-        {
-            "sub": "1",
-            "role": "admin",
-            "iat": now,
-        },
+        claims,
         settings.jwt_secret,
         algorithm=settings.jwt_algorithm,
     )

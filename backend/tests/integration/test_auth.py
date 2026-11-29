@@ -185,6 +185,23 @@ def test_teacher_calling_admin_endpoint_returns_403_and_admin_succeeds(
     assert ok_resp.json() == {"ok": "admin_test"}
 
 
+def test_require_admin_trusts_db_role_not_token_claim(
+    auth_env: tuple[TestClient, sessionmaker[Session]],
+) -> None:
+    client, session_factory = auth_env
+    with session_factory() as db:
+        teacher_user = db.query(User).filter(User.username == "teacher_test").one()
+        teacher_user_id = teacher_user.id
+
+    # Giả lập token có claim role="admin" nhưng trong DB user vẫn là "teacher"
+    forged_role_token = create_access_token(subject=str(teacher_user_id), role="admin")
+    resp = client.get(
+        "/api/v1/_test-admin-only",
+        headers={"Authorization": f"Bearer {forged_role_token}"},
+    )
+    assert resp.status_code == 403
+
+
 def test_inactive_user_with_correct_password_returns_401_and_disabled_message(
     auth_env: tuple[TestClient, sessionmaker[Session]],
 ) -> None:
