@@ -92,3 +92,9 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 
 - Đã đối chiếu và đáp ứng đủ: Argon2 (`argon2-cffi==25.1.0`), `PyJWT==2.15.1`, `JWT_SECRET` bắt buộc `>= 32` ký tự, `JWT_EXPIRE_MINUTES=480`, `decode_access_token` yêu cầu `["exp", "sub", "iat"]` và chặn `alg=none`, `verify_password` bắt `VerificationError` và `InvalidHashError` có log warning, `DUMMY_PASSWORD_HASH` cùng tham số Argon2, sai username/password trả cùng message `401`, `is_active=false` trả `401` ở mọi endpoint kể cả khi đúng mật khẩu, `get_current_user`/`require_admin` đọc lại `is_active` và `role` từ DB mỗi request, rate-limit `5/15 phút` theo `(IP, username)` và `100/15 phút` theo IP kèm `Retry-After` và dọn key rỗng.
 
+## 11. Giả định tạm, cần xác nhận khi áp dụng chính thức tại trường
+
+- **Giả định tạm, cần xác nhận:** Ngưỡng mặc định trong `system_settings` (`active_weekdays = [2,3,4,5,6,7]`, `max_consecutive_periods = 3`, `enable_rooms = false`, `require_unavailability_approval = false`, `solver_timeout_seconds = 30`) có thể thay đổi trực tiếp qua giao diện admin mà không cần sửa code.
+- **Giả định tạm, cần xác nhận:** Cảnh báo mềm "một môn dồn vào một buổi trong ngày" kích hoạt khi một cặp `(lớp, môn)` có từ 2 tiết trở lên trong cùng một buổi (`Sáng` hoặc `Chiều`) của một ngày.
+- **Giả định tạm, cần xác nhận:** Khi `scope` của bộ xếp tự động là `morning` hoặc `afternoon`, hệ thống giữ nguyên các tiết thuộc buổi còn lại và các ô đã khoá (`is_locked = true`).
+
