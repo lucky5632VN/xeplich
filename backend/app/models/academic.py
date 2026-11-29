@@ -15,6 +15,7 @@ class Subject(Base):
     requires_special_room: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     special_room_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     is_heavy: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
 
 
 class SchoolClass(Base):
