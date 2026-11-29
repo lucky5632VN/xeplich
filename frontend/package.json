@@ -10,8 +10,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@tanstack/react-query": "5.108.4",
+    "lucide-react": "1.84.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "react-router-dom": "7.18.7"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
@@ -24,4 +27,3 @@
     "vitest": "^3.0.0"
   }
 }
-
