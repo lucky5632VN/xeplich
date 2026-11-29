@@ -5,6 +5,10 @@ from app.api.v1.assignments import router as assignments_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.class_subject_requirements import router as requirements_router
 from app.api.v1.classes import router as classes_router
+from app.api.v1.rooms import router as rooms_router
+from app.api.v1.schedule_config import router as schedule_config_router
+from app.api.v1.school_weeks import router as school_weeks_router
+from app.api.v1.settings import router as settings_router
 from app.api.v1.subjects import router as subjects_router
 from app.api.v1.teacher_subjects import router as teacher_subjects_router
 from app.api.v1.teachers import router as teachers_router
@@ -34,6 +38,10 @@ def create_app() -> FastAPI:
     application.include_router(classes_router, prefix="/api/v1")
     application.include_router(requirements_router, prefix="/api/v1")
     application.include_router(assignments_router, prefix="/api/v1")
+    application.include_router(schedule_config_router, prefix="/api/v1")
+    application.include_router(school_weeks_router, prefix="/api/v1")
+    application.include_router(rooms_router, prefix="/api/v1")
+    application.include_router(settings_router, prefix="/api/v1")
 
     @application.get("/health", tags=["system"])
     def health_check() -> dict[str, str]:
