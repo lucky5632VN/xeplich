@@ -5,6 +5,7 @@ from app.api.v1.assignments import router as assignments_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.class_subject_requirements import router as requirements_router
 from app.api.v1.classes import router as classes_router
+from app.api.v1.excel import router as excel_router
 from app.api.v1.rooms import router as rooms_router
 from app.api.v1.schedule_config import router as schedule_config_router
 from app.api.v1.school_weeks import router as school_weeks_router
@@ -48,6 +49,7 @@ def create_app() -> FastAPI:
     application.include_router(timetable_router, prefix="/api/v1")
     application.include_router(stats_router, prefix="/api/v1")
     application.include_router(unavailability_router, prefix="/api/v1")
+    application.include_router(excel_router, prefix="/api/v1")
 
     @application.get("/health", tags=["system"])
     def health_check() -> dict[str, str]:
