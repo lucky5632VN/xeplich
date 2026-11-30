@@ -13,6 +13,7 @@ from app.api.v1.school_weeks import router as school_weeks_router
 from app.api.v1.settings import router as settings_router
 from app.api.v1.stats import router as stats_router
 from app.api.v1.subjects import router as subjects_router
+from app.api.v1.teacher_aliases import router as teacher_aliases_router
 from app.api.v1.teacher_subjects import router as teacher_subjects_router
 from app.api.v1.teachers import router as teachers_router
 from app.api.v1.timetable import router as timetable_router
@@ -38,6 +39,7 @@ def create_app() -> FastAPI:
 
     application.include_router(auth_router, prefix="/api/v1")
     application.include_router(teachers_router, prefix="/api/v1")
+    application.include_router(teacher_aliases_router, prefix="/api/v1")
     application.include_router(subjects_router, prefix="/api/v1")
     application.include_router(teacher_subjects_router, prefix="/api/v1")
     application.include_router(classes_router, prefix="/api/v1")

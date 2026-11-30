@@ -27,6 +27,9 @@ frontend/.vite/
 frontend/coverage/
 *.tsbuildinfo
 
+# Samples (real school files - never commit)
+docs/samples/
+
 # IDE & OS
 .vscode/
 .idea/

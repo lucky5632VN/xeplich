@@ -8,7 +8,7 @@ from app.models.academic import (
 )
 from app.models.room import Room
 from app.models.schedule_config import Period, ScheduleSession, SchoolWeek, SystemSetting
-from app.models.teacher import Teacher
+from app.models.teacher import PendingTeacherAlias, Teacher, TeacherAlias
 from app.models.timetable import TeacherUnavailability, TimetableChangeLog, TimetableEntry
 from app.models.user import User
 
@@ -23,7 +23,9 @@ __all__ = [
     "SchoolWeek",
     "Subject",
     "SystemSetting",
+    "PendingTeacherAlias",
     "Teacher",
+    "TeacherAlias",
     "TeacherSubject",
     "TeacherUnavailability",
     "TimetableChangeLog",
