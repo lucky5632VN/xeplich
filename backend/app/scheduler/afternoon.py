@@ -1,0 +1,265 @@
+from collections import defaultdict
+from dataclasses import dataclass, field
+import time as time_mod
+
+from ortools.sat.python import cp_model
+
+from app.scheduler.cpsat import (
+    GeneratedEntry,
+    SolverBlockedSlot,
+    SolverClass,
+    SolverLockedEntry,
+    SolverPeriod,
+    SolverSchoolEvent,
+    SolverSubject,
+    SolverTeacher,
+    SolverUnavailability,
+)
+
+
+@dataclass(frozen=True)
+class AfternoonRequestItem:
+    id: int
+    class_id: int
+    subject_id: int
+    teacher_id: int
+    periods: int
+    block_size: int = 2
+    kind: str = "normal"
+
+
+@dataclass(frozen=True)
+class AfternoonSolverInput:
+    teachers: list[SolverTeacher]
+    classes: list[SolverClass]
+    subjects: list[SolverSubject]
+    afternoon_periods: list[SolverPeriod]
+    requests: list[AfternoonRequestItem]
+    existing_entries: list[SolverLockedEntry]  # cả sáng + chiều đã xếp/khoá
+    existing_period_block_sizes: dict[int, int] = field(default_factory=dict)
+    unavailabilities: list[SolverUnavailability] = field(default_factory=list)
+    afternoon_weekdays: list[int] = field(default_factory=lambda: [2, 3, 4, 5, 6])
+    blocked_slots: list[SolverBlockedSlot] = field(default_factory=list)
+    school_events: list[SolverSchoolEvent] = field(default_factory=list)
+    timeout_seconds: int = 30
+
+
+@dataclass(frozen=True)
+class AfternoonSolverOutput:
+    status: str  # OPTIMAL | FEASIBLE | INFEASIBLE | UNKNOWN
+    solve_time_seconds: float
+    entries: list[GeneratedEntry]
+    placed_request_ids: list[int]
+    unplaced_request_ids: list[int]
+    conflicts: list[str]
+
+
+def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolverOutput:
+    """Bộ giải buổi chiều: chỉ đặt danh sách afternoon_requests vào ô trống buổi chiều."""
+    start_ts = time_mod.perf_counter()
+
+    if not data.requests:
+        return AfternoonSolverOutput("OPTIMAL", 0.0, [], [], [], [])
+
+    teachers_map = {t.id: t for t in data.teachers if t.is_active}
+    classes_map = {c.id: c for c in data.classes if c.is_active}
+    subjects_map = {s.id: s for s in data.subjects if s.is_active}
+    sorted_periods = sorted(data.afternoon_periods, key=lambda p: p.index_in_session)
+
+    if not sorted_periods:
+        return AfternoonSolverOutput(
+            "INFEASIBLE", 0.0, [], [], [r.id for r in data.requests], ["Không có tiết buổi chiều."]
+        )
+
+    class_blocked = {(b.class_id, b.weekday, b.period_id) for b in data.blocked_slots}
+    school_blocked: set[tuple[int, int]] = set()
+    for ev in data.school_events:
+        if not ev.is_blocking and not ev.block_auto:
+            continue
+        if ev.scope == "school":
+            school_blocked.add((ev.weekday, ev.period_id))
+        elif ev.scope == "class" and ev.class_id is not None:
+            class_blocked.add((ev.class_id, ev.weekday, ev.period_id))
+
+    unavail_set: set[tuple[int, int, int]] = set()
+    for u in data.unavailabilities:
+        for p in sorted_periods:
+            if u.period_id is None or u.period_id == p.id:
+                unavail_set.add((u.teacher_id, u.weekday, p.id))
+
+    occupied_class_slots: set[tuple[int, int, int]] = set()
+    occupied_teacher_slots: set[tuple[int, int, int]] = set()
+    existing_teacher_week: dict[int, int] = defaultdict(int)
+    existing_teacher_day: dict[tuple[int, int], int] = defaultdict(int)
+
+    for ee in data.existing_entries:
+        bs = data.existing_period_block_sizes.get(ee.period_id, 1)
+        occupied_class_slots.add((ee.class_id, ee.weekday, ee.period_id))
+        occupied_teacher_slots.add((ee.teacher_id, ee.weekday, ee.period_id))
+        existing_teacher_week[ee.teacher_id] += bs
+        existing_teacher_day[(ee.teacher_id, ee.weekday)] += bs
+
+    model = cp_model.CpModel()
+    # Option tuple: (req_id, weekday, tuple_of_period_ids, total_periods_covered)
+    x: dict[tuple[int, int, tuple[int, ...]], cp_model.IntVar] = {}
+    by_req: dict[int, list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
+    by_teacher_slot: dict[tuple[int, int, int], list[cp_model.IntVar]] = defaultdict(list)
+    by_class_slot: dict[tuple[int, int, int], list[cp_model.IntVar]] = defaultdict(list)
+    by_teacher_week: dict[int, list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
+    by_teacher_day: dict[tuple[int, int], list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
+
+    unplaceable: list[int] = []
+    req_by_id = {r.id: r for r in data.requests}
+
+    for req in data.requests:
+        if req.class_id not in classes_map or req.subject_id not in subjects_map or req.teacher_id not in teachers_map:
+            unplaceable.append(req.id)
+            continue
+
+        # Xây dựng các tổ hợp slot hợp lệ cho 1 khối (block_size=1 hoặc block_size=2)
+        for wd in data.afternoon_weekdays:
+            if req.block_size == 2:
+                # Ưu tiên tiết có sẵn block_size == 2, hoặc ghép 2 tiết liên tiếp có block_size == 1
+                for p in sorted_periods:
+                    if p.block_size == 2:
+                        pids = (p.id,)
+                        if any(
+                            (wd, pid) in school_blocked
+                            or (req.class_id, wd, pid) in class_blocked
+                            or (req.class_id, wd, pid) in occupied_class_slots
+                            or (req.teacher_id, wd, pid) in occupied_teacher_slots
+                            or (req.teacher_id, wd, pid) in unavail_set
+                            for pid in pids
+                        ):
+                            continue
+                        var = model.NewBoolVar(f"ar_{req.id}_{wd}_{p.id}")
+                        x[(req.id, wd, pids)] = var
+                        by_req[req.id].append((var, 2))
+                        by_teacher_slot[(req.teacher_id, wd, p.id)].append(var)
+                        by_class_slot[(req.class_id, wd, p.id)].append(var)
+                        by_teacher_week[req.teacher_id].append((var, 2))
+                        by_teacher_day[(req.teacher_id, wd)].append((var, 2))
+
+                for i in range(len(sorted_periods) - 1):
+                    p1, p2 = sorted_periods[i], sorted_periods[i + 1]
+                    if p1.block_size == 1 and p2.block_size == 1 and p2.index_in_session == p1.index_in_session + 1:
+                        pids = (p1.id, p2.id)
+                        if any(
+                            (wd, pid) in school_blocked
+                            or (req.class_id, wd, pid) in class_blocked
+                            or (req.class_id, wd, pid) in occupied_class_slots
+                            or (req.teacher_id, wd, pid) in occupied_teacher_slots
+                            or (req.teacher_id, wd, pid) in unavail_set
+                            for pid in pids
+                        ):
+                            continue
+                        var = model.NewBoolVar(f"ar_{req.id}_{wd}_{p1.id}_{p2.id}")
+                        x[(req.id, wd, pids)] = var
+                        by_req[req.id].append((var, 2))
+                        for pid in pids:
+                            by_teacher_slot[(req.teacher_id, wd, pid)].append(var)
+                            by_class_slot[(req.class_id, wd, pid)].append(var)
+                        by_teacher_week[req.teacher_id].append((var, 2))
+                        by_teacher_day[(req.teacher_id, wd)].append((var, 2))
+            else:
+                for p in sorted_periods:
+                    if p.block_size != 1:
+                        continue
+                    pids = (p.id,)
+                    if (
+                        (wd, p.id) in school_blocked
+                        or (req.class_id, wd, p.id) in class_blocked
+                        or (req.class_id, wd, p.id) in occupied_class_slots
+                        or (req.teacher_id, wd, p.id) in occupied_teacher_slots
+                        or (req.teacher_id, wd, p.id) in unavail_set
+                    ):
+                        continue
+                    var = model.NewBoolVar(f"ar_{req.id}_{wd}_{p.id}")
+                    x[(req.id, wd, pids)] = var
+                    by_req[req.id].append((var, 1))
+                    by_teacher_slot[(req.teacher_id, wd, p.id)].append(var)
+                    by_class_slot[(req.class_id, wd, p.id)].append(var)
+                    by_teacher_week[req.teacher_id].append((var, 1))
+                    by_teacher_day[(req.teacher_id, wd)].append((var, 1))
+
+    # Tối đa hoá số yêu cầu đặt được (dùng biến req_satisfied[req_id])
+    req_satisfied: dict[int, cp_model.IntVar] = {}
+    for req in data.requests:
+        if req.id in unplaceable:
+            continue
+        opts = by_req.get(req.id, [])
+        if not opts:
+            unplaceable.append(req.id)
+            continue
+        sat_var = model.NewBoolVar(f"sat_{req.id}")
+        req_satisfied[req.id] = sat_var
+        model.Add(sum(v * cnt for v, cnt in opts) == req.periods * sat_var)
+
+    for vlist in by_teacher_slot.values():
+        if len(vlist) > 1:
+            model.Add(sum(vlist) <= 1)
+    for vlist in by_class_slot.values():
+        if len(vlist) > 1:
+            model.Add(sum(vlist) <= 1)
+
+    for t_id, teacher in teachers_map.items():
+        rem_w = max(0, teacher.max_periods_per_week - existing_teacher_week.get(t_id, 0))
+        if t_id in by_teacher_week:
+            model.Add(sum(v * cnt for v, cnt in by_teacher_week[t_id]) <= rem_w)
+        for wd in data.afternoon_weekdays:
+            rem_d = max(0, teacher.max_periods_per_day - existing_teacher_day.get((t_id, wd), 0))
+            if (t_id, wd) in by_teacher_day:
+                model.Add(sum(v * cnt for v, cnt in by_teacher_day[(t_id, wd)]) <= rem_d)
+
+    if req_satisfied:
+        model.Maximize(sum(req_satisfied.values()))
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = float(data.timeout_seconds)
+    solver.parameters.num_search_workers = 4
+    status_code = solver.Solve(model)
+    elapsed = round(time_mod.perf_counter() - start_ts, 4)
+
+    if status_code not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return AfternoonSolverOutput(
+            "INFEASIBLE" if status_code == cp_model.INFEASIBLE else "UNKNOWN",
+            elapsed,
+            [],
+            [],
+            [r.id for r in data.requests],
+            ["Không tìm được phương án đặt yêu cầu buổi chiều."],
+        )
+
+    placed_ids: list[int] = []
+    unplaced_ids = list(unplaceable)
+    for rid, svar in req_satisfied.items():
+        if solver.Value(svar) == 1:
+            placed_ids.append(rid)
+        else:
+            unplaced_ids.append(rid)
+
+    entries: list[GeneratedEntry] = []
+    for (rid, wd, pids), var in x.items():
+        if solver.Value(var) == 1:
+            req = req_by_id[rid]
+            for pid in pids:
+                entries.append(
+                    GeneratedEntry(
+                        weekday=wd,
+                        period_id=pid,
+                        class_id=req.class_id,
+                        subject_id=req.subject_id,
+                        teacher_id=req.teacher_id,
+                        room_id=None,
+                    )
+                )
+
+    status_str = "OPTIMAL" if status_code == cp_model.OPTIMAL else "FEASIBLE"
+    return AfternoonSolverOutput(
+        status=status_str,
+        solve_time_seconds=elapsed,
+        entries=entries,
+        placed_request_ids=sorted(placed_ids),
+        unplaced_request_ids=sorted(unplaced_ids),
+        conflicts=[],
+    )

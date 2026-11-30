@@ -6,12 +6,36 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
 from app.models.user import User
+from app.models.academic import Assignment, SchoolClass, Subject
+from app.models.schedule_config import Period, ScheduleSession, SchoolSessionWeekday
+from app.models.teacher import Teacher
+from app.models.timetable import (
+    ClassBlockedSlot,
+    SchoolEvent,
+    TeacherUnavailability,
+    TimetableEntry,
+)
 from app.models.weekly_config import (
     AfternoonRequest,
     SchoolWeekAssignment,
     SchoolWeekClassRequirement,
     SchoolWeekRule,
     TeacherWeekRule,
+)
+from app.scheduler.afternoon import (
+    AfternoonRequestItem,
+    AfternoonSolverInput,
+    solve_afternoon_requests_cpsat,
+)
+from app.scheduler.cpsat import (
+    SolverBlockedSlot,
+    SolverClass,
+    SolverLockedEntry,
+    SolverPeriod,
+    SolverSchoolEvent,
+    SolverSubject,
+    SolverTeacher,
+    SolverUnavailability,
 )
 from app.services.timetable import ensure_week_exists
 
@@ -233,6 +257,170 @@ def delete_week_assignment(
     db.commit()
 
 
+class AfternoonSolveResponse(BaseModel):
+    status: str
+    solve_time_seconds: float
+    placed_request_ids: list[int]
+    unplaced_request_ids: list[int]
+    created_count: int
+
+
+@router.post(
+    "/school-weeks/{week_id}/afternoon-requests/solve",
+    response_model=AfternoonSolveResponse,
+)
+def solve_afternoon_requests(
+    week_id: int,
+    save: bool = Query(default=True),
+    timeout_seconds: int = Query(default=30, ge=1, le=300),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AfternoonSolveResponse:
+    """Đặt danh sách afternoon_requests vào các ô trống buổi chiều."""
+    ensure_week_exists(db, week_id)
+    aft_session = db.scalar(
+        select(ScheduleSession).where(ScheduleSession.order_index == 2)
+    )
+    if not aft_session:
+        raise HTTPException(status_code=400, detail="Chưa cấu hình buổi chiều")
+
+    aft_periods = list(
+        db.scalars(select(Period).where(Period.session_id == aft_session.id)).all()
+    )
+    all_periods = list(db.scalars(select(Period)).all())
+    block_sizes = {p.id: p.block_size for p in all_periods}
+
+    reqs = list(
+        db.scalars(select(AfternoonRequest).where(AfternoonRequest.school_week_id == week_id)).all()
+    )
+    week_assigns = list(
+        db.scalars(select(SchoolWeekAssignment).where(SchoolWeekAssignment.school_week_id == week_id)).all()
+    )
+    assign_lookup: dict[tuple[int, int], int] = {
+        (wa.class_id, wa.subject_id): wa.teacher_id for wa in week_assigns
+    }
+    for a in db.scalars(select(Assignment)).all():
+        assign_lookup.setdefault((a.class_id, a.subject_id), a.teacher_id)
+
+    req_items = [
+        AfternoonRequestItem(
+            id=r.id,
+            class_id=r.class_id,
+            subject_id=r.subject_id,
+            teacher_id=assign_lookup.get((r.class_id, r.subject_id), -1),
+            periods=r.periods,
+            block_size=r.block_size,
+            kind=r.kind,
+        )
+        for r in reqs
+    ]
+
+    existing_entries = [
+        SolverLockedEntry(
+            weekday=e.weekday,
+            period_id=e.period_id,
+            class_id=e.class_id,
+            subject_id=e.subject_id,
+            teacher_id=e.teacher_id,
+            room_id=e.room_id,
+        )
+        for e in db.scalars(select(TimetableEntry).where(TimetableEntry.school_week_id == week_id)).all()
+    ]
+    sw_rows = db.scalars(
+        select(SchoolSessionWeekday).where(
+            SchoolSessionWeekday.session_id == aft_session.id,
+            SchoolSessionWeekday.is_active.is_(True),
+        )
+    ).all()
+    aft_wds = [sw.weekday for sw in sw_rows] or [2, 3, 4, 5, 6]
+
+    out = solve_afternoon_requests_cpsat(
+        AfternoonSolverInput(
+            teachers=[
+                SolverTeacher(
+                    id=t.id,
+                    full_name=t.full_name,
+                    max_periods_per_week=t.max_periods_per_week,
+                    max_periods_per_day=t.max_periods_per_day,
+                    is_active=t.is_active,
+                )
+                for t in db.scalars(select(Teacher)).all()
+            ],
+            classes=[
+                SolverClass(id=c.id, name=c.name, default_room_id=c.default_room_id, is_active=c.is_active)
+                for c in db.scalars(select(SchoolClass)).all()
+            ],
+            subjects=[
+                SolverSubject(id=s.id, name=s.name, is_heavy=s.is_heavy, is_active=s.is_active)
+                for s in db.scalars(select(Subject)).all()
+            ],
+            afternoon_periods=[
+                SolverPeriod(
+                    id=p.id,
+                    session_id=p.session_id,
+                    session_order=aft_session.order_index,
+                    index_in_session=p.index_in_session,
+                    block_size=p.block_size,
+                )
+                for p in aft_periods
+            ],
+            requests=req_items,
+            existing_entries=existing_entries,
+            existing_period_block_sizes=block_sizes,
+            unavailabilities=[
+                SolverUnavailability(teacher_id=u.teacher_id, weekday=u.weekday, period_id=u.period_id)
+                for u in db.scalars(select(TeacherUnavailability)).all()
+            ],
+            afternoon_weekdays=aft_wds,
+            blocked_slots=[
+                SolverBlockedSlot(class_id=b.class_id, weekday=b.weekday, period_id=b.period_id)
+                for b in db.scalars(
+                    select(ClassBlockedSlot).where(
+                        (ClassBlockedSlot.school_week_id == week_id) | (ClassBlockedSlot.school_week_id.is_(None))
+                    )
+                ).all()
+            ],
+            school_events=[
+                SolverSchoolEvent(
+                    weekday=ev.weekday,
+                    period_id=ev.period_id,
+                    scope=ev.scope,
+                    class_id=ev.class_id,
+                    is_blocking=ev.is_blocking,
+                    block_auto=ev.block_auto,
+                )
+                for ev in db.scalars(select(SchoolEvent).where(SchoolEvent.school_week_id == week_id)).all()
+            ],
+            timeout_seconds=timeout_seconds,
+        )
+    )
+
+    created_count = 0
+    if save and out.entries:
+        for ge in out.entries:
+            db.add(
+                TimetableEntry(
+                    school_week_id=week_id,
+                    weekday=ge.weekday,
+                    period_id=ge.period_id,
+                    class_id=ge.class_id,
+                    subject_id=ge.subject_id,
+                    teacher_id=ge.teacher_id,
+                    room_id=ge.room_id,
+                )
+            )
+            created_count += 1
+        db.commit()
+
+    return AfternoonSolveResponse(
+        status=out.status,
+        solve_time_seconds=out.solve_time_seconds,
+        placed_request_ids=out.placed_request_ids,
+        unplaced_request_ids=out.unplaced_request_ids,
+        created_count=created_count,
+    )
+
+
 # --- Teacher Week Rules ---
 @router.get("/school-weeks/{week_id}/teacher-rules", response_model=list[TeacherWeekRuleOut])
 def list_teacher_week_rules(
@@ -375,4 +563,168 @@ def delete_afternoon_request(
         raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu buổi chiều")
     db.delete(row)
     db.commit()
+
+
+class AfternoonSolveResponse(BaseModel):
+    status: str
+    solve_time_seconds: float
+    placed_request_ids: list[int]
+    unplaced_request_ids: list[int]
+    created_count: int
+
+
+@router.post(
+    "/school-weeks/{week_id}/afternoon-requests/solve",
+    response_model=AfternoonSolveResponse,
+)
+def solve_afternoon_requests(
+    week_id: int,
+    save: bool = Query(default=True),
+    timeout_seconds: int = Query(default=30, ge=1, le=300),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AfternoonSolveResponse:
+    """Đặt danh sách afternoon_requests vào các ô trống buổi chiều."""
+    ensure_week_exists(db, week_id)
+    aft_session = db.scalar(
+        select(ScheduleSession).where(ScheduleSession.order_index == 2)
+    )
+    if not aft_session:
+        raise HTTPException(status_code=400, detail="Chưa cấu hình buổi chiều")
+
+    aft_periods = list(
+        db.scalars(select(Period).where(Period.session_id == aft_session.id)).all()
+    )
+    all_periods = list(db.scalars(select(Period)).all())
+    block_sizes = {p.id: p.block_size for p in all_periods}
+
+    reqs = list(
+        db.scalars(select(AfternoonRequest).where(AfternoonRequest.school_week_id == week_id)).all()
+    )
+    week_assigns = list(
+        db.scalars(select(SchoolWeekAssignment).where(SchoolWeekAssignment.school_week_id == week_id)).all()
+    )
+    assign_lookup: dict[tuple[int, int], int] = {
+        (wa.class_id, wa.subject_id): wa.teacher_id for wa in week_assigns
+    }
+    for a in db.scalars(select(Assignment)).all():
+        assign_lookup.setdefault((a.class_id, a.subject_id), a.teacher_id)
+
+    req_items = [
+        AfternoonRequestItem(
+            id=r.id,
+            class_id=r.class_id,
+            subject_id=r.subject_id,
+            teacher_id=assign_lookup.get((r.class_id, r.subject_id), -1),
+            periods=r.periods,
+            block_size=r.block_size,
+            kind=r.kind,
+        )
+        for r in reqs
+    ]
+
+    existing_entries = [
+        SolverLockedEntry(
+            weekday=e.weekday,
+            period_id=e.period_id,
+            class_id=e.class_id,
+            subject_id=e.subject_id,
+            teacher_id=e.teacher_id,
+            room_id=e.room_id,
+        )
+        for e in db.scalars(select(TimetableEntry).where(TimetableEntry.school_week_id == week_id)).all()
+    ]
+    sw_rows = db.scalars(
+        select(SchoolSessionWeekday).where(
+            SchoolSessionWeekday.session_id == aft_session.id,
+            SchoolSessionWeekday.is_active.is_(True),
+        )
+    ).all()
+    aft_wds = [sw.weekday for sw in sw_rows] or [2, 3, 4, 5, 6]
+
+    out = solve_afternoon_requests_cpsat(
+        AfternoonSolverInput(
+            teachers=[
+                SolverTeacher(
+                    id=t.id,
+                    full_name=t.full_name,
+                    max_periods_per_week=t.max_periods_per_week,
+                    max_periods_per_day=t.max_periods_per_day,
+                    is_active=t.is_active,
+                )
+                for t in db.scalars(select(Teacher)).all()
+            ],
+            classes=[
+                SolverClass(id=c.id, name=c.name, default_room_id=c.default_room_id, is_active=c.is_active)
+                for c in db.scalars(select(SchoolClass)).all()
+            ],
+            subjects=[
+                SolverSubject(id=s.id, name=s.name, is_heavy=s.is_heavy, is_active=s.is_active)
+                for s in db.scalars(select(Subject)).all()
+            ],
+            afternoon_periods=[
+                SolverPeriod(
+                    id=p.id,
+                    session_id=p.session_id,
+                    session_order=aft_session.order_index,
+                    index_in_session=p.index_in_session,
+                    block_size=p.block_size,
+                )
+                for p in aft_periods
+            ],
+            requests=req_items,
+            existing_entries=existing_entries,
+            existing_period_block_sizes=block_sizes,
+            unavailabilities=[
+                SolverUnavailability(teacher_id=u.teacher_id, weekday=u.weekday, period_id=u.period_id)
+                for u in db.scalars(select(TeacherUnavailability)).all()
+            ],
+            afternoon_weekdays=aft_wds,
+            blocked_slots=[
+                SolverBlockedSlot(class_id=b.class_id, weekday=b.weekday, period_id=b.period_id)
+                for b in db.scalars(
+                    select(ClassBlockedSlot).where(
+                        (ClassBlockedSlot.school_week_id == week_id) | (ClassBlockedSlot.school_week_id.is_(None))
+                    )
+                ).all()
+            ],
+            school_events=[
+                SolverSchoolEvent(
+                    weekday=ev.weekday,
+                    period_id=ev.period_id,
+                    scope=ev.scope,
+                    class_id=ev.class_id,
+                    is_blocking=ev.is_blocking,
+                    block_auto=ev.block_auto,
+                )
+                for ev in db.scalars(select(SchoolEvent).where(SchoolEvent.school_week_id == week_id)).all()
+            ],
+            timeout_seconds=timeout_seconds,
+        )
+    )
+
+    created_count = 0
+    if save and out.entries:
+        for ge in out.entries:
+            db.add(
+                TimetableEntry(
+                    school_week_id=week_id,
+                    weekday=ge.weekday,
+                    period_id=ge.period_id,
+                    class_id=ge.class_id,
+                    subject_id=ge.subject_id,
+                    teacher_id=ge.teacher_id,
+                    room_id=ge.room_id,
+                )
+            )
+            created_count += 1
+        db.commit()
+
+    return AfternoonSolveResponse(
+        status=out.status,
+        solve_time_seconds=out.solve_time_seconds,
+        placed_request_ids=out.placed_request_ids,
+        unplaced_request_ids=out.unplaced_request_ids,
+        created_count=created_count,
+    )
 
