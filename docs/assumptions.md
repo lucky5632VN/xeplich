@@ -131,7 +131,7 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 - **Kết quả đo lại trên 6 tham chiếu theo định nghĩa mới:**
   - `max_consecutive = 3`: **0/6 tuần** đạt (số lần `(GV, ngày)` vượt ngưỡng: `[50, 46, 54, 51, 48, 51]`).
   - `max_consecutive = 4`: **4/6 tuần** đạt (vi phạm: `[1, 0, 1, 0, 0, 0]`, chỉ ở `TKB 3` và `TKB 5`).
-  - `max_consecutive = 5`: **6/6 tuần** đạt (`[0, 0, 0, 0, 0, 0]`, tương đương không chặn trên buổi 5 tiết — phù hợp **A7** mặc định tắt).
+  - `max_consecutive = 5`: **6/6 tuần** đạt (`[0, 0, 0, 0, 0, 0]`) — **lưu ý:** `k = 5` không có ý nghĩa kiểm chứng vì mỗi buổi sáng chỉ có tối đa 5 tiết, nên **không dùng `k = 5` làm bằng chứng**. Phù hợp **A7**, hệ thống giữ mặc định tắt.
   - **Test kiểm chứng định nghĩa:** `test_max_consecutive_3_in_session_triggers_warning`, `test_max_consecutive_broken_by_gap_no_warning`, `test_max_consecutive_across_lunch_not_counted`, `test_max_consecutive_a2_multi_class_same_slot_counted_once` (`backend/tests/unit/test_dot4_fix_consecutive_and_a2.py`).
 
 ### Quyết định đã chốt từ nhà trường (Đợt 4 — A1–A12, kèm mã test)
