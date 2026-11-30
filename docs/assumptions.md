@@ -104,3 +104,24 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 - **Đợt 3A — Tên môn và mã GV chưa chuẩn hoá:** Các biến thể (`Toán học CĐ`, `Vật lí CĐ`, `Công nghệ TT`, ...) được giữ nguyên tách biệt với môn gốc; không tự gộp mã GV (liệt kê các cặp nghi trùng ra `teacher_code_suspects.csv` để admin đối chiếu).
 - **Đợt 3A — Nguồn 6 file tham chiếu:** `TKB SO 7 - HS (CHOT).pdf` được parse trực tiếp bằng `pdfplumber` qua `grid_parser.py` (37 lớp, 1110 ô, 0 lỗi parse); 5 bản còn lại được trích xuất từ OCR đính kèm qua `ocr_text_to_tables` và kiểm chứng qua `grid_parser.parse_grid_tables` (tất cả đều đạt 37 lớp, 1110 ô, 0 lỗi parse; kiểm chứng ngẫu nhiên `30/30` ô `seed=20261130` khớp 100%).
 
+## 12. Quy tắc nghiệp vụ (Đợt 3B — Rút từ 6 TKB buổi sáng thật)
+
+### Quy tắc được chấp nhận (100% tuân thủ trên cả 6 tham chiếu, đã đưa vào mô hình)
+1. **Phân công nhiều GV cho cùng `(lớp, môn)` trong tuần:** Thống kê 6 tuần cho thấy `GDĐP` có nhiều hơn 1 GV dạy cùng lớp trong cùng tuần (`TKB 3`: 1 lớp; `TKB 7`: 11 lớp); `TN-HN` có 1 lớp ở `TKB 5`. Đã bổ sung bảng `assignment_teacher_splits` và hỗ trợ `SolverAssignment.periods_per_week` trong `cpsat.py`.
+2. **`Q1_max_2_per_day` (0 vi phạm / 6 file):** Mỗi `(lớp, môn)` tối đa 2 tiết/ngày (`enforce_max_2_same_subject_per_day=True`).
+3. **`Q1_max_2_consecutive_same_subj` (0 vi phạm / 6 file):** Không có quá 2 tiết liên tiếp cùng môn.
+4. **`Q2_GDTC_not_p5` (0 vi phạm / 6 file):** Môn `GDTC` không bao giờ xếp ở tiết 5 (`forbidden_subject_periods`).
+5. **`Q3_teacher_max_5_per_day` (0 vi phạm / 6 file):** GV dạy tối đa 5 tiết/ngày buổi sáng.
+6. **`Q3_teacher_max_30_per_week` (0 vi phạm / 6 file):** GV dạy tối đa 30 tiết/tuần buổi sáng.
+7. **`Q4_saturday_is_school_day` (0 vi phạm / 6 file):** Thứ 7 học bình thường (185 ô/tuần).
+8. **`Q5_class_5_periods_per_day` & `Q5_class_no_gaps` (0 vi phạm / 6 file):** Mỗi lớp học kín 5 tiết/ngày, không có tiết trống buổi sáng.
+
+### Quy tắc ở trạng thái `cần_xác_nhận` (chưa đưa vào mô hình)
+- `Q1_double_must_be_consecutive` (vi phạm: `[6, 0, 7, 0, 2, 1]`): 2 tiết cùng môn trong ngày có bắt buộc phải xếp liền nhau không?
+- `Q2_GDQP_not_p5` (vi phạm: `[8, 11, 11, 10, 12, 10]`): `GDQP` vẫn xuất hiện ở tiết 5 — có cần hạn chế như `GDTC` không?
+- `Q2_GDTC_not_p1` (vi phạm: `[20, 21, 19, 22, 22, 23]`): `GDTC` có được xếp tiết 1 không?
+- `Q3_teacher_max_4_per_day` (vi phạm: `[1, 0, 1, 0, 0, 0]`, ngoại lệ chỉ ở `TKB 3` & `5` do `TN-HN` Thứ 2 Tiết 1): GV có giới hạn tối đa 4 tiết/ngày buổi sáng không?
+- `Q3_teacher_max_3_consec` (vi phạm: `[50..54]`/tuần): GV thường xuyên dạy 4 tiết liên tiếp — ngưỡng thực tế là 4 hay 3?
+- `Q3_teacher_max_1_gap` (vi phạm: `[1, 0, 0, 0, 0, 0]`): Có cần giới hạn tối đa 1 tiết trống/ngày cho GV không?
+
+

@@ -239,3 +239,43 @@ class AssignmentRequest(Base):
         nullable=False,
     )
 
+
+class AssignmentTeacherSplit(Base):
+    """Phân công nhiều GV cho cùng (lớp, môn) trong tuần kèm số tiết từng GV (ví dụ GDĐP)."""
+
+    __tablename__ = "assignment_teacher_splits"
+    __table_args__ = (
+        UniqueConstraint(
+            "school_week_id",
+            "class_id",
+            "subject_id",
+            "teacher_id",
+            name="uq_assign_splits_week_cls_subj_tch",
+        ),
+        CheckConstraint("periods_per_week >= 0", name="ck_assign_splits_periods_non_neg"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("classes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    teacher_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("teachers.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    periods_per_week: Mapped[int] = mapped_column(Integer, nullable=False)
+

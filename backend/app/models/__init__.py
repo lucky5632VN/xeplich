@@ -2,6 +2,7 @@ from app.core.database import Base
 from app.models.academic import (
     Assignment,
     AssignmentRequest,
+    AssignmentTeacherSplit,
     ClassSubjectRequirement,
     CurriculumGroup,
     CurriculumGroupRequirement,
@@ -35,6 +36,7 @@ __all__ = [
     "Base",
     "Assignment",
     "AssignmentRequest",
+    "AssignmentTeacherSplit",
     "ClassSubjectRequirement",
     "ClassBlockedSlot",
     "CurriculumGroup",

@@ -52,6 +52,7 @@ class SolverAssignment:
     subject_id: int
     teacher_id: int
     room_id: int | None
+    periods_per_week: int | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,8 @@ class SolverInput:
     base_entries: list[SolverLockedEntry] = field(default_factory=list)
     reference_entries: list[SolverLockedEntry] = field(default_factory=list)
     reference_weight: int = 0
+    enforce_max_2_same_subject_per_day: bool = False
+    forbidden_subject_periods: dict[int, set[int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,7 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
     locked_teacher_slots: set[tuple[int, int, int]] = set()
     locked_room_slots: set[tuple[int, int, int]] = set()
     locked_cs_counts: dict[tuple[int, int], int] = defaultdict(int)
+    locked_cst_counts: dict[tuple[int, int, int], int] = defaultdict(int)
     locked_teacher_week_counts: dict[int, int] = defaultdict(int)
     locked_teacher_day_counts: dict[tuple[int, int], int] = defaultdict(int)
 
@@ -318,11 +322,13 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
             locked_room_slots.add((le.room_id, le.weekday, le.period_id))
         if le.period_id in periods_map:
             locked_cs_counts[(le.class_id, le.subject_id)] += 1
+            locked_cst_counts[(le.class_id, le.subject_id, le.teacher_id)] += 1
         locked_teacher_week_counts[le.teacher_id] += b_size
         locked_teacher_day_counts[(le.teacher_id, le.weekday)] += b_size
 
     pre_conflicts = _diagnose_infeasibility(data)
-    assign_map: dict[tuple[int, int], SolverAssignment] = {}
+    assigns_by_cs: dict[tuple[int, int], list[SolverAssignment]] = defaultdict(list)
+    assign_by_tcs: dict[tuple[int, int, int], SolverAssignment] = {}
     for a in data.assignments:
         if (
             a.class_id in classes_map
@@ -330,7 +336,8 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
             and a.teacher_id in teachers_map
             and (a.teacher_id, a.subject_id) in data.teacher_subject_pairs
         ):
-            assign_map[(a.class_id, a.subject_id)] = a
+            assigns_by_cs[(a.class_id, a.subject_id)].append(a)
+            assign_by_tcs[(a.teacher_id, a.class_id, a.subject_id)] = a
 
     model = cp_model.CpModel()
 
@@ -341,6 +348,7 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
     by_class_slot: dict[tuple[int, int, int], list[cp_model.IntVar]] = defaultdict(list)
     by_room_slot: dict[tuple[int, int, int], list[cp_model.IntVar]] = defaultdict(list)
     by_class_subject: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
+    by_class_subject_teacher: dict[tuple[int, int, int], list[cp_model.IntVar]] = defaultdict(list)
     by_teacher_week_weighted: dict[int, list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
     by_teacher_day_weighted: dict[tuple[int, int], list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
     by_class_subject_day_weighted: dict[tuple[int, int, int], list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
@@ -354,43 +362,48 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
         subj = subjects_map.get(req.subject_id)
         if cls is None or subj is None:
             continue
-        assign = assign_map.get((req.class_id, req.subject_id))
-        if assign is None:
+        cs_assigns = assigns_by_cs.get((req.class_id, req.subject_id), [])
+        if not cs_assigns:
             elapsed = round(time_mod.perf_counter() - start_ts, 4)
             return SolverOutput("INFEASIBLE", elapsed, [], pre_conflicts)
 
-        t_id = assign.teacher_id
-        effective_room_id = assign.room_id if assign.room_id is not None else cls.default_room_id
+        forbidden_periods = data.forbidden_subject_periods.get(subj.id, set())
+        for assign in cs_assigns:
+            t_id = assign.teacher_id
+            effective_room_id = assign.room_id if assign.room_id is not None else cls.default_room_id
 
-        for p in data.periods:
-            allowed_wds = _allowed_weekdays_for_session(data, p.session_id)
-            for wd in allowed_wds:
-                if (wd, p.id) in school_blocked:
+            for p in data.periods:
+                if p.index_in_session in forbidden_periods:
                     continue
-                if (cls.id, wd, p.id) in class_blocked:
-                    continue
-                if (cls.id, wd, p.id) in locked_class_slots:
-                    continue
-                if (t_id, wd, p.id) in locked_teacher_slots:
-                    continue
-                if (t_id, wd, p.id) in unavail_set:
-                    continue
-                if data.enable_rooms and effective_room_id is not None:
-                    if (effective_room_id, wd, p.id) in locked_room_slots:
+                allowed_wds = _allowed_weekdays_for_session(data, p.session_id)
+                for wd in allowed_wds:
+                    if (wd, p.id) in school_blocked:
                         continue
+                    if (cls.id, wd, p.id) in class_blocked:
+                        continue
+                    if (cls.id, wd, p.id) in locked_class_slots:
+                        continue
+                    if (t_id, wd, p.id) in locked_teacher_slots:
+                        continue
+                    if (t_id, wd, p.id) in unavail_set:
+                        continue
+                    if data.enable_rooms and effective_room_id is not None:
+                        if (effective_room_id, wd, p.id) in locked_room_slots:
+                            continue
 
-                var = model.NewBoolVar(f"x_{t_id}_{cls.id}_{subj.id}_{wd}_{p.id}")
-                key = (t_id, cls.id, subj.id, wd, p.id)
-                x[key] = var
-                by_teacher_slot[(t_id, wd, p.id)].append(var)
-                by_class_slot[(cls.id, wd, p.id)].append(var)
-                if data.enable_rooms and effective_room_id is not None:
-                    by_room_slot[(effective_room_id, wd, p.id)].append(var)
-                by_class_subject[(cls.id, subj.id)].append(var)
-                by_teacher_week_weighted[t_id].append((var, p.block_size))
-                by_teacher_day_weighted[(t_id, wd)].append((var, p.block_size))
-                by_class_subject_day_weighted[(cls.id, subj.id, wd)].append((var, p.block_size))
-                by_teacher_day_period[(t_id, wd, p.id)].append(var)
+                    var = model.NewBoolVar(f"x_{t_id}_{cls.id}_{subj.id}_{wd}_{p.id}")
+                    key = (t_id, cls.id, subj.id, wd, p.id)
+                    x[key] = var
+                    by_teacher_slot[(t_id, wd, p.id)].append(var)
+                    by_class_slot[(cls.id, wd, p.id)].append(var)
+                    if data.enable_rooms and effective_room_id is not None:
+                        by_room_slot[(effective_room_id, wd, p.id)].append(var)
+                    by_class_subject[(cls.id, subj.id)].append(var)
+                    by_class_subject_teacher[(cls.id, subj.id, t_id)].append(var)
+                    by_teacher_week_weighted[t_id].append((var, p.block_size))
+                    by_teacher_day_weighted[(t_id, wd)].append((var, p.block_size))
+                    by_class_subject_day_weighted[(cls.id, subj.id, wd)].append((var, p.block_size))
+                    by_teacher_day_period[(t_id, wd, p.id)].append(var)
 
     # Nhóm liên lớp (LessonGroup): chiếm 1 GV và tất cả các lớp trong nhóm
     group_map = {lg.id: lg for lg in data.lesson_groups}
@@ -485,6 +498,22 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
             elapsed = round(time_mod.perf_counter() - start_ts, 4)
             return SolverOutput("INFEASIBLE", elapsed, [], pre_conflicts)
         model.Add(sum(vars_list) == needed)
+        # Nếu có phân công nhiều GV kèm số tiết từng GV (ví dụ GDĐP), ép đúng số tiết từng GV
+        for assign in assigns_by_cs.get((req.class_id, req.subject_id), []):
+            if assign.periods_per_week is not None:
+                needed_t = assign.periods_per_week - locked_cst_counts.get(
+                    (req.class_id, req.subject_id, assign.teacher_id), 0
+                )
+                if needed_t < 0:
+                    elapsed = round(time_mod.perf_counter() - start_ts, 4)
+                    return SolverOutput("INFEASIBLE", elapsed, [], pre_conflicts)
+                t_vars = by_class_subject_teacher.get(
+                    (req.class_id, req.subject_id, assign.teacher_id), []
+                )
+                if len(t_vars) < needed_t:
+                    elapsed = round(time_mod.perf_counter() - start_ts, 4)
+                    return SolverOutput("INFEASIBLE", elapsed, [], pre_conflicts)
+                model.Add(sum(t_vars) == needed_t)
 
     # 4b. Nhóm liên lớp đủ số buổi yêu cầu
     for lg in data.lesson_groups:
@@ -536,13 +565,16 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
     penalties: list[cp_model.LinearExpr] = []
     w = data.weights
 
-    # M1: Không quá 2 tiết cùng môn của cùng lớp trong một ngày (cộng cả sáng + chiều, nhân block_size)
+    # M1: Không quá 2 tiết cùng môn của cùng lớp trong một ngày (cứng nếu enforce_max_2_same_subject_per_day)
     for weighted_list in by_class_subject_day_weighted.values():
         max_possible = sum(bs for _, bs in weighted_list)
         if max_possible > 2:
-            excess = model.NewIntVar(0, max_possible, "excess_day_subj")
-            model.Add(excess >= sum(v * bs for v, bs in weighted_list) - 2)
-            penalties.append(w.same_session_penalty * excess)
+            if data.enforce_max_2_same_subject_per_day:
+                model.Add(sum(v * bs for v, bs in weighted_list) <= 2)
+            else:
+                excess = model.NewIntVar(0, max_possible, "excess_day_subj")
+                model.Add(excess >= sum(v * bs for v, bs in weighted_list) - 2)
+                penalties.append(w.same_session_penalty * excess)
 
     # M2: Hạn chế GV dạy quá max_consecutive_periods tiết liên tiếp trong cùng buổi
     periods_by_session: dict[int, list[SolverPeriod]] = defaultdict(list)
@@ -636,7 +668,7 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
     generated: list[GeneratedEntry] = []
     for (t_id, cls_id, subj_id, wd, p_id), var in x.items():
         if solver.Value(var) == 1:
-            assign = assign_map[(cls_id, subj_id)]
+            assign = assign_by_tcs[(t_id, cls_id, subj_id)]
             cls = classes_map[cls_id]
             room_id = assign.room_id if assign.room_id is not None else cls.default_room_id
             generated.append(
