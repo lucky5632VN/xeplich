@@ -124,4 +124,18 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 - `Q3_teacher_max_3_consec` (vi phạm: `[50..54]`/tuần): GV thường xuyên dạy 4 tiết liên tiếp — ngưỡng thực tế là 4 hay 3?
 - `Q3_teacher_max_1_gap` (vi phạm: `[1, 0, 0, 0, 0, 0]`): Có cần giới hạn tối đa 1 tiết trống/ngày cho GV không?
 
+### Quyết định đã chốt từ nhà trường (Đợt 4 — A1–A12)
+- **A1.** Phân công `(lớp, môn, tuần)` có thể thay đổi bất kỳ lúc nào; riêng môn `TN-HN` GV có thể thay đổi mọi lúc.
+- **A2.** Được phép một GV dạy đồng thời nhiều lớp **chỉ khi** môn có `allow_multi_class_same_slot = true` **và** ở đúng ô `(Thứ 2, tiết 1)`.
+- **A3.** Hoạt động ngoài trời toàn trường không do bộ giải quyết định; thêm sau qua `school_events` (`block_auto=true`), rồi chạy `repair`.
+- **A4.** Môn có `auto_schedule = false` (`GDTC`, `GDQP` — *cần xác nhận*) không do bộ giải đặt; admin xếp tay và khoá trước khi chạy.
+- **A5.** Không có quy tắc phân bố tiết môn trong tuần; chỉ yêu cầu tổng số tiết `(lớp, môn, tuần)` được đáp ứng.
+- **A6.** Số tiết `(lớp, môn, tuần)` cấu hình theo khối/lớp/tuần qua `school_week_class_requirements`, có thao tác sao chép từ tuần trước.
+- **A7.** Không có giới hạn tiết liên tiếp cứng; cấu hình theo GV và tuần (`teacher_week_rules`), mặc định tắt.
+- **A8.** Một `(lớp, môn, tuần)` có thể có nhiều GV (`school_week_assignments`), mỗi GV có `periods_quota` (hoặc `NULL` = không giới hạn).
+- **A9.** Lưới buổi sáng có thể có ô trống (`allow_empty_morning_slots=true`), chỉ yêu cầu tổng yêu cầu ≤ sức chứa.
+- **A10.** Buổi chiều là danh sách `afternoon_requests` theo tuần, đặt vào ô trống buổi chiều (hỗ trợ `block_size = 2`), tính tổng tiết ngày cả sáng lẫn chiều.
+- **A11.** Định mức và miễn giảm GV chưa xác định; dùng giá trị demo (*cần xác nhận*).
+- **A12.** "2 môn năng khiếu/phụ" được hiểu là `GDTC` và `GDQP` (*cần xác nhận*).
+
 

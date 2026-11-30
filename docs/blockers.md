@@ -14,9 +14,13 @@ Hiện tại trong quá trình triển khai G0–G9 **không có lỗi kỹ thu�
    - **Vấn đề:** Khi nâng tham số bảo mật Argon2 trong tương lai, hash cũ chưa tự động re-hash khi người dùng đăng nhập.
    - **Việc cần làm sau:** Bổ sung `PasswordHasher.check_needs_rehash` trong luồng `POST /auth/login`.
 
-4. **Xung đột GV trong dữ liệu TKB gốc (Loại C — `TKB số 3` và `TKB số 5`)**
-   - **Vấn đề:** Trong `TKB số 3` có 10 trường hợp và `TKB số 5` có 11 trường hợp một GV xuất hiện ở nhiều lớp trong cùng `(thứ, tiết)`. Đối chiếu ảnh/OCR gốc xác nhận: 10/10 trường hợp ở TKB 3 và 10/11 trường hợp ở TKB 5 là do trường xếp đồng loạt `TN-HN` vào Thứ 2 Tiết 1 cho nhiều lớp của cùng một GV (không ghi chú nhóm); cộng thêm 1 trường hợp ở TKB 5 Thứ 5 Tiết 5 (`Thuỷ` dạy `10B4 (TN-HN)` và `12B3 (Văn học)` cùng lúc). Từ `TKB số 4`, `6`, `7` trở đi không còn lỗi này (`0` xung đột).
-   - **Hướng xử lý:** Không sửa dữ liệu gốc và không coi đây là lỗi parser; đã xuất chi tiết ra `docs/samples/out/conflict_audit.csv` (58 dòng, 100% loại `C`) để người dùng đối chiếu nghiệp vụ.
+4. **Xung đột GV trong dữ liệu TKB gốc (`conflict_audit_v2.csv`)**
+   - **Cập nhật Đợt 4:** Áp dụng ngoại lệ **A2** (`TN-HN` tại Thứ 2 Tiết 1 với `allow_multi_class_same_slot=true`), **20/21 nhóm (56/58 dòng)** trong `TKB số 3` và `TKB số 5` được phân loại **`ngoại_lệ_A2`** (hợp lệ).
+   - **Còn lại:** **1 nhóm (2 dòng)** tại `TKB số 5` Thứ 5 Tiết 5 (`Thuỷ` ở `10B4 (TN-HN)` và `12B3 (Văn học)`) được phân loại **`cần_đối_chiếu_PDF_goc`** (chưa kết luận là lỗi trường khi chưa đối chiếu PDF nhị phân gốc).
+
+5. **Các mục chờ nhà trường xác nhận thêm (A11, A12)**
+   - **A11:** Định mức và chế độ miễn giảm GV chưa xác định chính thức; hiện dùng giá trị demo.
+   - **A12:** "2 môn năng khiếu/phụ" tạm gán là `GDTC` và `GDQP` (`auto_schedule=false`), cần xác nhận trước khi chốt cấu hình chính thức.
 
 5. **64 cặp `(lớp, môn)` ở trạng thái `needs_review`**
    - **Vấn đề:** Giữa các tuần 3–7 có 64/537 cặp `(lớp, môn)` thay đổi mã GV (do đổi phân công hoặc khác mã giữa các tuần). Nếu loại bỏ hoàn toàn 64 cặp này khỏi lần chạy CP-SAT, tổng tiết mỗi lớp không đủ 30 để lấp kín lưới buổi sáng.
