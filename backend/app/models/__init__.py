@@ -31,6 +31,13 @@ from app.models.timetable import (
     TimetableVersion,
 )
 from app.models.user import User
+from app.models.weekly_config import (
+    AfternoonRequest,
+    SchoolWeekAssignment,
+    SchoolWeekClassRequirement,
+    SchoolWeekRule,
+    TeacherWeekRule,
+)
 
 __all__ = [
     "Base",
@@ -61,6 +68,11 @@ __all__ = [
     "TimetableChangeLog",
     "TimetableEntry",
     "TimetableVersion",
+    "AfternoonRequest",
+    "SchoolWeekAssignment",
+    "SchoolWeekClassRequirement",
+    "SchoolWeekRule",
+    "TeacherWeekRule",
     "User",
 ]
 

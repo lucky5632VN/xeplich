@@ -71,6 +71,12 @@ class Subject(Base):
         ForeignKey("subjects.id", ondelete="SET NULL"),
         nullable=True,
     )
+    auto_schedule: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1", nullable=False
+    )
+    allow_multi_class_same_slot: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
 
 

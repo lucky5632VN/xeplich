@@ -23,6 +23,7 @@ from app.api.v1.teachers import router as teachers_router
 from app.api.v1.timetable import router as timetable_router
 from app.api.v1.timetable_versions import router as timetable_versions_router
 from app.api.v1.unavailability import router as unavailability_router
+from app.api.v1.weekly_config import router as weekly_config_router
 from app.core.config import settings
 
 
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
     application.include_router(scheduler_router, prefix="/api/v1")
     application.include_router(stats_router, prefix="/api/v1")
     application.include_router(unavailability_router, prefix="/api/v1")
+    application.include_router(weekly_config_router, prefix="/api/v1")
     application.include_router(excel_router, prefix="/api/v1")
     application.include_router(grid_import_router, prefix="/api/v1")
 

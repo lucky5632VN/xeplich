@@ -86,8 +86,8 @@ class TimetableEntry(Base):
             "period_id",
             "teacher_id",
             unique=True,
-            sqlite_where=text("lesson_group_id IS NULL"),
-            postgresql_where=text("lesson_group_id IS NULL"),
+            sqlite_where=text("lesson_group_id IS NULL AND allow_multi_class_slot = 0"),
+            postgresql_where=text("lesson_group_id IS NULL AND allow_multi_class_slot = false"),
         ),
         UniqueConstraint(
             "school_week_id",
@@ -150,6 +150,9 @@ class TimetableEntry(Base):
         ForeignKey("lesson_groups.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+    allow_multi_class_slot: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
     )
     is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -249,6 +252,7 @@ class SchoolEvent(Base):
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     is_blocking: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    block_auto: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
 
 
 class ClassBlockedSlot(Base):

@@ -38,6 +38,8 @@ class SubjectCreate(BaseModel):
     is_heavy: bool = False
     variant_kind: str = Field(default="normal", pattern="^(normal|chuyen_de|cn|tt|bu)$")
     base_subject_id: int | None = None
+    auto_schedule: bool = True
+    allow_multi_class_same_slot: bool = False
     is_active: bool = True
 
 
@@ -49,6 +51,8 @@ class SubjectUpdate(BaseModel):
     is_heavy: bool | None = None
     variant_kind: str | None = Field(default=None, pattern="^(normal|chuyen_de|cn|tt|bu)$")
     base_subject_id: int | None = None
+    auto_schedule: bool | None = None
+    allow_multi_class_same_slot: bool | None = None
     is_active: bool | None = None
 
 
@@ -63,6 +67,8 @@ class SubjectResponse(BaseModel):
     is_heavy: bool
     variant_kind: str
     base_subject_id: int | None = None
+    auto_schedule: bool = True
+    allow_multi_class_same_slot: bool = False
     is_active: bool
 
 
