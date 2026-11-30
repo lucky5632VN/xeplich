@@ -179,16 +179,10 @@ export function checkTimetableConflictsClient(
         e.weekday === candidate.weekday
     );
     const totalDayForSubject = 1 + daySubjectEntries.length;
-    const sessionsUsed = new Set<number>([period.session_id]);
-    for (const e of daySubjectEntries) {
-      const ep = periodsById[e.period_id];
-      if (ep) sessionsUsed.add(ep.session_id);
-    }
-
-    if (totalDayForSubject >= 2 && sessionsUsed.size === 1) {
+    if (totalDayForSubject > 2) {
       softWarnings.push({
-        code: "SUBJECT_CONCENTRATED_IN_ONE_SESSION",
-        message: `Môn ${subject.name} của lớp ${schoolClass.name} có toàn bộ ${totalDayForSubject} tiết trong ngày dồn vào một buổi.`,
+        code: "EXCEEDS_2_PERIODS_SAME_SUBJECT_PER_DAY",
+        message: `Môn ${subject.name} của lớp ${schoolClass.name} có ${totalDayForSubject} tiết trong ngày (quá 2 tiết cùng môn trong ngày).`,
       });
     }
   }

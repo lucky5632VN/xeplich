@@ -12,17 +12,27 @@ from app.models.academic import (
     Subject,
     TeacherSubject,
 )
-from app.models.schedule_config import Period, ScheduleSession
+from app.models.schedule_config import Period, ScheduleSession, SchoolSessionWeekday
 from app.models.teacher import Teacher
-from app.models.timetable import TeacherUnavailability, TimetableEntry
+from app.models.timetable import (
+    ClassBlockedSlot,
+    LessonGroup,
+    LessonGroupClass,
+    SchoolEvent,
+    TeacherUnavailability,
+    TimetableEntry,
+)
 from app.models.user import User
 from app.scheduler.cpsat import (
     SolverAssignment,
+    SolverBlockedSlot,
     SolverClass,
     SolverInput,
+    SolverLessonGroup,
     SolverLockedEntry,
     SolverPeriod,
     SolverRequirement,
+    SolverSchoolEvent,
     SolverSubject,
     SolverTeacher,
     SolverUnavailability,
@@ -104,6 +114,35 @@ def auto_generate_timetable(
     effective_unavail_statuses = {"approved"} if require_approval else {"approved", "pending"}
     unavail_rows = db.execute(select(TeacherUnavailability)).scalars().all()
 
+    session_wd_rows = db.execute(select(SchoolSessionWeekday)).scalars().all()
+    session_weekdays_map: dict[int, list[int]] = {}
+    for swr in session_wd_rows:
+        session_weekdays_map.setdefault(swr.session_id, []).append(swr.weekday)
+
+    blocked_rows = db.execute(
+        select(ClassBlockedSlot).where(
+            (ClassBlockedSlot.school_week_id == week_id) | (ClassBlockedSlot.school_week_id.is_(None))
+        )
+    ).scalars().all()
+    event_rows = db.execute(
+        select(SchoolEvent).where(SchoolEvent.school_week_id == week_id)
+    ).scalars().all()
+    morning_session_id = next(
+        (s.id for s in sessions_by_id.values() if s.order_index == 1), None
+    )
+    base_for_repair = [
+        SolverLockedEntry(
+            weekday=e.weekday,
+            period_id=e.period_id,
+            class_id=e.class_id,
+            subject_id=e.subject_id,
+            teacher_id=e.teacher_id,
+            room_id=e.room_id,
+        )
+        for e in existing_entries
+        if not e.is_locked and e.period_id in scoped_period_ids
+    ]
+
     solver_input = SolverInput(
         teachers=[
             SolverTeacher(
@@ -139,6 +178,7 @@ def auto_generate_timetable(
                 session_id=p.session_id,
                 session_order=sessions_by_id[p.session_id].order_index,
                 index_in_session=p.index_in_session,
+                block_size=p.block_size,
             )
             for p in scoped_periods
         ],
@@ -177,6 +217,25 @@ def auto_generate_timetable(
         enable_rooms=bool(eff["enable_rooms"]),
         max_consecutive_periods=int(eff["max_consecutive_periods"]),
         timeout_seconds=payload.timeout_seconds or int(eff["solver_timeout_seconds"]),
+        session_weekdays=session_weekdays_map or None,
+        blocked_slots=[
+            SolverBlockedSlot(class_id=b.class_id, weekday=b.weekday, period_id=b.period_id)
+            for b in blocked_rows
+        ],
+        school_events=[
+            SolverSchoolEvent(
+                weekday=ev.weekday,
+                period_id=ev.period_id,
+                scope=ev.scope,
+                class_id=ev.class_id,
+                is_blocking=ev.is_blocking,
+            )
+            for ev in event_rows
+        ],
+        morning_session_id=morning_session_id,
+        require_morning_full_grid=payload.require_morning_full_grid,
+        mode=payload.mode,
+        base_entries=base_for_repair if payload.mode == "repair" else [],
     )
 
     output = solve_timetable_cpsat(solver_input)
@@ -281,5 +340,6 @@ def auto_generate_timetable(
         conflicts=[],
         soft_warnings=list(soft_warnings_map.values()),
         entries=[TimetableEntryResponse.model_validate(e) for e in all_week_entries],
+        diff=output.diff,
     )
 

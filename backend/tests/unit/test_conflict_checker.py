@@ -106,7 +106,7 @@ def test_soft_warnings_day_week_consecutive_and_same_session() -> None:
         ExistingEntry(id=2, weekday=2, period_id=2, class_id=2, subject_id=1, teacher_id=1),
         ExistingEntry(id=3, weekday=3, period_id=1, class_id=1, subject_id=1, teacher_id=1),
     ]
-    # Thêm tiết 3 cùng buổi sáng thứ 2 cho lớp 1 -> vượt ngày (3>2), vượt tuần (4>3), vượt liên tiếp (3>2), và lớp 1 có 2 tiết Toán cùng buổi sáng
+    # Thêm tiết 3 cùng buổi sáng thứ 2 cho lớp 1 -> vượt ngày (3>2), vượt tuần (4>3), vượt liên tiếp (3>2), và lớp 1 chỉ có 2 tiết Toán trong ngày (không vượt quá 2)
     res = check_timetable_conflicts(
         CandidateEntry(None, 1, weekday=2, period_id=3, class_id=1, subject_id=1, teacher_id=1),
         existing, teachers, classes, subjects, periods, [], assigned, config,
@@ -116,12 +116,12 @@ def test_soft_warnings_day_week_consecutive_and_same_session() -> None:
     assert "EXCEEDS_MAX_PERIODS_PER_DAY" in warn_codes
     assert "EXCEEDS_MAX_PERIODS_PER_WEEK" in warn_codes
     assert "EXCEEDS_MAX_CONSECUTIVE_PERIODS" in warn_codes
-    assert "SUBJECT_CONCENTRATED_IN_ONE_SESSION" in warn_codes
+    assert "EXCEEDS_2_PERIODS_SAME_SUBJECT_PER_DAY" not in warn_codes
 
 
-def test_subject_spread_across_morning_and_afternoon_has_no_concentration_warning() -> None:
+def test_exceeds_2_periods_same_subject_per_day_warning() -> None:
     teachers, classes, subjects, periods, assigned, config = _base_fixtures()
-    # Lớp 1 có 2 tiết Toán buổi sáng (period 1, 2) và thêm 1 tiết Toán buổi chiều (period 10) trong cùng Thứ 2
+    # Lớp 1 có 2 tiết Toán buổi sáng (period 1, 2) và thêm 1 tiết Toán buổi chiều (period 10) -> tổng 3 tiết/ngày > 2 -> cảnh báo
     existing = [
         ExistingEntry(id=1, weekday=2, period_id=1, class_id=1, subject_id=1, teacher_id=1),
         ExistingEntry(id=2, weekday=2, period_id=2, class_id=1, subject_id=1, teacher_id=1),
@@ -131,5 +131,5 @@ def test_subject_spread_across_morning_and_afternoon_has_no_concentration_warnin
         existing, teachers, classes, subjects, periods, [], assigned, config,
     )
     assert not res.has_hard_errors
-    assert not any(w.code == "SUBJECT_CONCENTRATED_IN_ONE_SESSION" for w in res.soft_warnings)
+    assert any(w.code == "EXCEEDS_2_PERIODS_SAME_SUBJECT_PER_DAY" for w in res.soft_warnings)
 

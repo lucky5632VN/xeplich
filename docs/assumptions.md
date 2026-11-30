@@ -95,6 +95,6 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 ## 11. Giả định tạm, cần xác nhận khi áp dụng chính thức tại trường
 
 - **Giả định tạm, cần xác nhận:** Ngưỡng mặc định trong `system_settings` (`active_weekdays = [2,3,4,5,6,7]`, `max_consecutive_periods = 3`, `enable_rooms = false`, `require_unavailability_approval = false`, `solver_timeout_seconds = 30`) có thể thay đổi trực tiếp qua giao diện admin mà không cần sửa code.
-- **Luật cảnh báo dồn tiết (đã sửa theo mục 5.7):** Cảnh báo mềm `SUBJECT_CONCENTRATED_IN_ONE_SESSION` chỉ kích hoạt khi **toàn bộ tiết của một môn của lớp trong một ngày nằm trọn trong cùng một buổi** (`Sáng` hoặc `Chiều`) và **có từ 2 tiết trở lên**. *(Thay đổi so với bản trước: bản trước cảnh báo ngay khi có `>= 2` tiết cùng buổi kể cả khi môn đó còn tiết ở buổi khác trong ngày; bản hiện tại bỏ qua cảnh báo nếu môn đã rải sang cả hai buổi trong ngày.)*
+- **Luật cảnh báo quá 2 tiết cùng môn trong ngày (cập nhật G10g):** Bỏ cảnh báo `SUBJECT_CONCENTRATED_IN_ONE_SESSION` (vì thực tế TKB sáng/chiều cho phép học 2 tiết cùng môn trong một buổi); thay bằng cảnh báo mềm `EXCEEDS_2_PERIODS_SAME_SUBJECT_PER_DAY` khi một `(lớp, môn)` có **quá 2 tiết trong cùng một ngày** (tính tổng cả sáng + chiều, nhân `block_size`). *(Thay đổi so với G0–G9: bản trước dùng `SUBJECT_CONCENTRATED_IN_ONE_SESSION`.)*
 - **Giả định tạm, cần xác nhận:** Khi `scope` của bộ xếp tự động là `morning` hoặc `afternoon`, hệ thống giữ nguyên các tiết thuộc buổi còn lại và các ô đã khoá (`is_locked = true`).
 

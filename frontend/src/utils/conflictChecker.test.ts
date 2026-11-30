@@ -67,10 +67,10 @@ describe("checkTimetableConflictsClient", () => {
     const warnCodes = res.softWarnings.map((w) => w.code);
     expect(warnCodes).toContain("EXCEEDS_MAX_PERIODS_PER_DAY");
     expect(warnCodes).toContain("EXCEEDS_MAX_CONSECUTIVE_PERIODS");
-    expect(warnCodes).toContain("SUBJECT_CONCENTRATED_IN_ONE_SESSION");
+    expect(warnCodes).not.toContain("EXCEEDS_2_PERIODS_SAME_SUBJECT_PER_DAY");
   });
 
-  it("không cảnh báo dồn tiết khi môn học có tiết rải cả sáng và chiều trong ngày", () => {
+  it("cảnh báo mềm khi cùng một môn của lớp có quá 2 tiết trong ngày", () => {
     const periodsWithAfternoon: Record<number, Period> = {
       ...periods,
       10: { id: 10, session_id: 2, index_in_session: 1, start_time: "13:30", end_time: "14:15" },
@@ -91,7 +91,7 @@ describe("checkTimetableConflictsClient", () => {
       settings
     );
     expect(res.hardErrors).toHaveLength(0);
-    expect(res.softWarnings.map((w) => w.code)).not.toContain("SUBJECT_CONCENTRATED_IN_ONE_SESSION");
+    expect(res.softWarnings.map((w) => w.code)).toContain("EXCEEDS_2_PERIODS_SAME_SUBJECT_PER_DAY");
   });
 });
 
