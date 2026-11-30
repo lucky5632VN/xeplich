@@ -123,7 +123,8 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 - `Q3_teacher_max_4_per_day` (vi phạm: `[1, 0, 1, 0, 0, 0]`, ngoại lệ chỉ ở `TKB 3` & `5` do `TN-HN` Thứ 2 Tiết 1): GV có giới hạn tối đa 4 tiết/ngày buổi sáng không?
 - `Q3_teacher_max_1_gap` (vi phạm: `[1, 0, 0, 0, 0, 0]`): Có cần giới hạn tối đa 1 tiết trống/ngày cho GV không?
 
-### Định nghĩa chính thức & đo lường `max_consecutive` (Đợt 4-FIX)
+### Định nghĩa chính thức & đo lường `max_consecutive` (Đợt 4-FIX & Đợt 4-CLOSE)
+- **Trạng thái mặc định (A7):** Giữ **mặc định tắt** (chờ nhà trường xác nhận nếu muốn bật ngưỡng cứng/mềm `3` hoặc `4`; không thay đổi giá trị mặc định trong `system_settings`).
 - **Đối tượng:** GV (không phải lớp). Một GV được tính "liên tiếp" khi dạy các tiết kế tiếp nhau trong cùng một buổi, không xét giữa các buổi.
 - **Tiết trống:** Không tính là liên tiếp; bất kỳ tiết trống nào trong khoảng đều cắt chuỗi.
 - **Trùng lớp:** Nếu GV dạy nhiều lớp trong cùng một tiết (ngoại lệ **A2**), chỉ tính là **1 tiết** (`slot_active`).
