@@ -20,6 +20,8 @@ from app.models.schedule_config import (
 from app.models.teacher import PendingTeacherAlias, Teacher, TeacherAlias
 from app.models.timetable import (
     ClassBlockedSlot,
+    LessonGroup,
+    LessonGroupClass,
     SchoolEvent,
     TeacherUnavailability,
     TimetableChangeLog,
@@ -35,6 +37,8 @@ __all__ = [
     "ClassBlockedSlot",
     "CurriculumGroup",
     "CurriculumGroupRequirement",
+    "LessonGroup",
+    "LessonGroupClass",
     "Period",
     "Room",
     "ScheduleSession",

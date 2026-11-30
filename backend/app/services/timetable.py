@@ -68,6 +68,7 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
             subject_id=row.subject_id,
             teacher_id=row.teacher_id,
             room_id=row.room_id,
+            lesson_group_id=row.lesson_group_id,
         )
         for row in existing_rows
     ]

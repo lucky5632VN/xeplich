@@ -41,8 +41,32 @@ class TimetableEntryResponse(BaseModel):
     subject_id: int
     teacher_id: int
     room_id: int | None = None
+    lesson_group_id: int | None = None
     is_locked: bool
     note: str | None = None
+
+
+class LessonGroupCreate(BaseModel):
+    school_week_id: int
+    weekday: int = Field(..., ge=2, le=8)
+    period_id: int
+    teacher_id: int
+    subject_id: int
+    kind: str = Field(default="normal", pattern="^(normal|makeup|hsg|support|exam_prep|gdqp)$")
+    class_ids: list[int] = Field(..., min_length=1)
+
+
+class LessonGroupResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    school_week_id: int
+    weekday: int
+    period_id: int
+    teacher_id: int
+    subject_id: int
+    kind: str
+    class_ids: list[int] = Field(default_factory=list)
 
 
 class TimetableEntryMutationResponse(BaseModel):

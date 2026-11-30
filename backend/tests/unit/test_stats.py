@@ -28,3 +28,19 @@ def test_compute_teacher_stats_to_date_and_remaining_in_week() -> None:
     assert summary.remaining_periods_current_week == 2
     assert summary.current_week_id == 2
 
+
+def test_compute_teacher_stats_lesson_group_counts_once_and_block_size_2() -> None:
+    today = date(2026, 11, 25)
+    # Một buổi nhóm liên lớp gồm 3 lớp (cùng lesson_group_id=99) ở khối 2 tiết (block_size=2)
+    items = [
+        StatEntryItem(school_week_id=1, entry_date=date(2026, 11, 23), session_id=2, period_id=10, block_size=2, lesson_group_id=99),
+        StatEntryItem(school_week_id=1, entry_date=date(2026, 11, 23), session_id=2, period_id=10, block_size=2, lesson_group_id=99),
+        StatEntryItem(school_week_id=1, entry_date=date(2026, 11, 23), session_id=2, period_id=10, block_size=2, lesson_group_id=99),
+    ]
+    summary_with_block = compute_teacher_stats(items, today=today, current_week_id=1, count_block_size=True)
+    assert summary_with_block.taught_sessions_to_date == 1
+    assert summary_with_block.taught_periods_to_date == 2
+
+    summary_without_block = compute_teacher_stats(items, today=today, current_week_id=1, count_block_size=False)
+    assert summary_without_block.taught_periods_to_date == 1
+

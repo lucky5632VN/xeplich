@@ -8,6 +8,7 @@ from app.api.v1.class_subject_requirements import router as requirements_router
 from app.api.v1.classes import router as classes_router
 from app.api.v1.curriculum_groups import router as curriculum_groups_router
 from app.api.v1.excel import router as excel_router
+from app.api.v1.lesson_groups import router as lesson_groups_router
 from app.api.v1.rooms import router as rooms_router
 from app.api.v1.schedule_config import router as schedule_config_router
 from app.api.v1.scheduler import router as scheduler_router
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
     application.include_router(rooms_router, prefix="/api/v1")
     application.include_router(settings_router, prefix="/api/v1")
     application.include_router(timetable_router, prefix="/api/v1")
+    application.include_router(lesson_groups_router, prefix="/api/v1")
     application.include_router(scheduler_router, prefix="/api/v1")
     application.include_router(stats_router, prefix="/api/v1")
     application.include_router(unavailability_router, prefix="/api/v1")

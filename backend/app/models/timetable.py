@@ -19,17 +19,75 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
 
+class LessonGroup(Base):
+    """Buổi học nhóm liên lớp: một tiết, một GV, nhiều lớp."""
+
+    __tablename__ = "lesson_groups"
+    __table_args__ = (
+        CheckConstraint("weekday BETWEEN 2 AND 8", name="ck_lesson_groups_weekday_range"),
+        CheckConstraint(
+            "kind IN ('normal', 'makeup', 'hsg', 'support', 'exam_prep', 'gdqp')",
+            name="ck_lesson_groups_kind",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
+    period_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("periods.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    teacher_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("teachers.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(String(20), default="normal", nullable=False)
+
+
+class LessonGroupClass(Base):
+    """Danh sách các lớp tham gia trong một buổi học nhóm liên lớp."""
+
+    __tablename__ = "lesson_group_classes"
+
+    group_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("lesson_groups.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("classes.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+
+
 class TimetableEntry(Base):
     """Một tiết được xếp trong thời khoá biểu của một tuần."""
 
     __tablename__ = "timetable_entries"
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_timetable_week_day_period_teacher_single",
             "school_week_id",
             "weekday",
             "period_id",
             "teacher_id",
-            name="uq_timetable_week_day_period_teacher",
+            unique=True,
+            sqlite_where=text("lesson_group_id IS NULL"),
+            postgresql_where=text("lesson_group_id IS NULL"),
         ),
         UniqueConstraint(
             "school_week_id",
@@ -86,6 +144,12 @@ class TimetableEntry(Base):
         Integer,
         ForeignKey("rooms.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    lesson_group_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("lesson_groups.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -11,6 +11,7 @@ class CandidateEntry:
     subject_id: int
     teacher_id: int
     room_id: int | None = None
+    lesson_group_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class ExistingEntry:
     subject_id: int
     teacher_id: int
     room_id: int | None = None
+    lesson_group_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -237,12 +239,17 @@ def check_timetable_conflicts(
         if entry.weekday != candidate.weekday or entry.period_id != candidate.period_id:
             continue
         if entry.teacher_id == candidate.teacher_id:
-            hard_errors.append(
-                ConflictIssue(
-                    code="TEACHER_CONFLICT",
-                    message="Giáo viên đã có lịch dạy lớp khác trong tiết này.",
-                )
+            same_group = (
+                candidate.lesson_group_id is not None
+                and entry.lesson_group_id == candidate.lesson_group_id
             )
+            if not same_group:
+                hard_errors.append(
+                    ConflictIssue(
+                        code="TEACHER_CONFLICT",
+                        message="Giáo viên đã có lịch dạy lớp khác trong tiết này.",
+                    )
+                )
         if entry.class_id == candidate.class_id:
             hard_errors.append(
                 ConflictIssue(
