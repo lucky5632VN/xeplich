@@ -219,8 +219,8 @@ def test_real_like_fixture_import_cpsat_and_versions(g10h_env: dict[str, object]
     auto_data = auto_res.json()
     assert auto_data["status"] in ("OPTIMAL", "FEASIBLE")
     assert auto_data["kept_locked_count"] == 9
-    assert auto_data["created_count"] == 111
-    assert len(auto_data["entries"]) == 120
+    assert auto_data["created_count"] == 120
+    assert len(auto_data["entries"]) == 129
     assert auto_data["conflicts"] == []
     assert auto_data["solve_time_seconds"] < 30.0
 

@@ -130,6 +130,8 @@ class SolverInput:
     require_morning_full_grid: bool = False
     mode: str = "full"  # 'full' | 'repair'
     base_entries: list[SolverLockedEntry] = field(default_factory=list)
+    reference_entries: list[SolverLockedEntry] = field(default_factory=list)
+    reference_weight: int = 0
 
 
 @dataclass(frozen=True)
@@ -314,7 +316,8 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
         locked_teacher_slots.add((le.teacher_id, le.weekday, le.period_id))
         if data.enable_rooms and le.room_id is not None:
             locked_room_slots.add((le.room_id, le.weekday, le.period_id))
-        locked_cs_counts[(le.class_id, le.subject_id)] += 1
+        if le.period_id in periods_map:
+            locked_cs_counts[(le.class_id, le.subject_id)] += 1
         locked_teacher_week_counts[le.teacher_id] += b_size
         locked_teacher_day_counts[(le.teacher_id, le.weekday)] += b_size
 
@@ -428,9 +431,28 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
         if len(vars_list) > 1:
             model.Add(sum(vars_list) <= 1)
 
-    # 2. Mỗi (lớp, thứ, tiết) tối đa 1 môn
-    for vars_list in by_class_slot.values():
-        if len(vars_list) > 1:
+    # 2. Mỗi (lớp, thứ, tiết) tối đa 1 môn (hoặc đúng 1 môn nếu require_morning_full_grid)
+    for (c_id, wd, p_id), vars_list in by_class_slot.items():
+        is_morning_slot = (
+            data.require_morning_full_grid
+            and data.morning_session_id is not None
+            and p_id in periods_map
+            and periods_map[p_id].session_id == data.morning_session_id
+            and (c_id, wd, p_id) not in locked_class_slots
+            and (c_id, wd, p_id) not in class_blocked
+            and (wd, p_id) not in school_blocked
+        )
+        if is_morning_slot:
+            if not vars_list:
+                elapsed = round(time_mod.perf_counter() - start_ts, 4)
+                return SolverOutput(
+                    "INFEASIBLE",
+                    elapsed,
+                    [],
+                    [f"Lớp #{c_id} không có tiết hợp lệ ở thứ {wd}, tiết #{p_id} để lấp đầy lưới sáng."],
+                )
+            model.Add(sum(vars_list) == 1)
+        elif len(vars_list) > 1:
             model.Add(sum(vars_list) <= 1)
 
     # 3. Mỗi (phòng, thứ, tiết) tối đa 1 lớp
@@ -574,6 +596,16 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
             else:
                 penalties.append(w.repair_change_penalty * var)
 
+    # S4: Chế độ tham chiếu — thưởng (giảm penalty) cho mỗi ô trùng với TKB tham chiếu
+    if data.reference_weight > 0 and data.reference_entries:
+        ref_key_set = {
+            (re_e.teacher_id, re_e.class_id, re_e.subject_id, re_e.weekday, re_e.period_id)
+            for re_e in data.reference_entries
+        }
+        for key, var in x.items():
+            if key in ref_key_set:
+                penalties.append(-data.reference_weight * var)
+
     if penalties:
         model.Minimize(sum(penalties))
 
@@ -581,11 +613,18 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
     build_elapsed = time_mod.perf_counter() - start_ts
     solver.parameters.max_time_in_seconds = max(0.5, float(data.timeout_seconds) - build_elapsed - 0.5)
     solver.parameters.relative_gap_limit = 0.05
-    solver.parameters.num_search_workers = 1
+    solver.parameters.num_search_workers = 4
     status_code = solver.Solve(model)
     elapsed = round(time_mod.perf_counter() - start_ts, 4)
 
     if status_code not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        if status_code == cp_model.UNKNOWN:
+            return SolverOutput(
+                status="UNKNOWN",
+                solve_time_seconds=elapsed,
+                entries=[],
+                conflicts=["Hết thời gian giải (timeout) trước khi tìm được phương án hợp lệ."],
+            )
         return SolverOutput(
             status="INFEASIBLE",
             solve_time_seconds=elapsed,

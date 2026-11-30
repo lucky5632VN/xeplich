@@ -9,6 +9,9 @@ import openpyxl
 import pdfplumber
 
 CLASS_NAME_RE = re.compile(r"\b(10|11|12)\s*[A-ZĐ]\s*\d+\b", re.IGNORECASE)
+CLASS_HEADER_RE = re.compile(
+    r"^((?:10|11|12)\s*[A-ZĐ]\s*\d+)(?:\s*\(([^)]+)\))?$", re.IGNORECASE
+)
 WEEKDAY_RE = re.compile(r"(?:thứ|thu|t)\s*([2-7]|hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay)", re.IGNORECASE)
 PERIOD_RE = re.compile(r"^(?:tiết|tiet|ca|buổi|buoi)?\s*(\d+)(?:\s*\(.*\))?$", re.IGNORECASE)
 GROUP_PAREN_RE = re.compile(r"^(.+?)\(([^)]+)\)(.*)$")
@@ -71,10 +74,24 @@ def normalize_class_name(value: str | None) -> str:
     return re.sub(r"\s+", "", text)
 
 
-def parse_weekday(value: str | None) -> int | None:
+def parse_class_header(value: str | None) -> tuple[str | None, str | None]:
+    text = normalize_inline(value)
+    if not text:
+        return None, None
+    m = CLASS_HEADER_RE.match(text)
+    if not m:
+        return None, None
+    cls_name = normalize_class_name(m.group(1))
+    homeroom = normalize_inline(m.group(2)) if m.group(2) else None
+    return cls_name, homeroom
+
+
+def parse_weekday(value: str | None, allow_bare_digit: bool = False) -> int | None:
     text = normalize_inline(value).lower()
     if not text:
         return None
+    if allow_bare_digit and text in {"2", "3", "4", "5", "6", "7"}:
+        return int(text)
     m = WEEKDAY_RE.search(text)
     if not m:
         return None
@@ -208,6 +225,7 @@ class ParsedSchoolEvent:
 @dataclass
 class GridParseResult:
     classes: list[str] = field(default_factory=list)
+    homeroom_teachers: dict[str, str] = field(default_factory=dict)
     entries: list[ParsedCellEntry] = field(default_factory=list)
     blocked_slots: list[ParsedBlockedSlot] = field(default_factory=list)
     events: list[ParsedSchoolEvent] = field(default_factory=list)
@@ -217,10 +235,26 @@ def _split_cell_lines(raw_cell: str) -> list[str]:
     text = normalize_text(raw_cell)
     if not text:
         return []
-    # Join broken hyphen wraps like "Toán-\nHùng"
+    # Join broken hyphen wraps like "Toán-\nHùng" or "Toán học CĐ -\nQuyênT"
     text = re.sub(r"-\s*\n\s*", "-", text)
-    lines = [normalize_inline(line) for line in text.split("\n")]
-    return [line for line in lines if line and line != "-"]
+    raw_lines = [normalize_inline(line) for line in text.split("\n")]
+    lines: list[str] = []
+    for line in raw_lines:
+        if not line or line == "-":
+            continue
+        # If previous line has '-' and current line is a wrapped continuation (no '-', not x/event/HSG)
+        if (
+            lines
+            and "-" in lines[-1]
+            and "-" not in line
+            and line.lower() != "x"
+            and not _is_event_text(line)
+            and not HSG_RE.match(line)
+        ):
+            lines[-1] = f"{lines[-1]} {line}".strip()
+        else:
+            lines.append(line)
+    return lines
 
 
 def _parse_single_line(
@@ -353,20 +387,35 @@ def parse_grid_tables(
     seen_events: set[tuple[int, int, str]] = set()
 
     for grid in tables:
-        # Find header row with >= 2 class names
+        # Find header row with >= 2 class names (supporting "10A1 (HPhúc)" format)
         header_idx: int | None = None
         col_to_class: dict[int, str] = {}
+        wd_col: int | None = None
+        period_col: int | None = None
         for r_idx, row in enumerate(grid):
             candidate_cols: dict[int, str] = {}
+            cand_wd_col: int | None = None
+            cand_period_col: int | None = None
             for c_idx, cell in enumerate(row):
-                norm_c = normalize_class_name(cell)
-                if not norm_c:
+                low_cell = normalize_inline(cell).lower()
+                if low_cell in {"thứ", "thu"}:
+                    cand_wd_col = c_idx
+                elif low_cell in {"tiết", "tiet", "ca"}:
+                    cand_period_col = c_idx
+                cls_name, homeroom = parse_class_header(cell)
+                if cls_name and (cls_name in known_set or CLASS_NAME_RE.fullmatch(cls_name)):
+                    candidate_cols[c_idx] = cls_name
+                    if homeroom:
+                        result.homeroom_teachers[cls_name] = homeroom
                     continue
-                if norm_c in known_set or CLASS_NAME_RE.fullmatch(norm_c):
+                norm_c = normalize_class_name(cell)
+                if norm_c and norm_c in known_set:
                     candidate_cols[c_idx] = norm_c
             if len(candidate_cols) >= 2 or (len(candidate_cols) == 1 and len(row) <= 4):
                 header_idx = r_idx
                 col_to_class = candidate_cols
+                wd_col = cand_wd_col
+                period_col = cand_period_col
                 break
 
         if header_idx is None or not col_to_class:
@@ -392,8 +441,12 @@ def parse_grid_tables(
                 cell_val = row[c_idx]
                 if not cell_val:
                     continue
-                if row_weekday is None:
-                    wd = parse_weekday(cell_val)
+                is_wd_col = (wd_col is not None and c_idx == wd_col) or (
+                    wd_col is None and first_class_col >= 2 and c_idx == 0
+                )
+                is_period_col = (period_col is not None and c_idx == period_col)
+                if row_weekday is None and not is_period_col:
+                    wd = parse_weekday(cell_val, allow_bare_digit=is_wd_col)
                     if wd is not None:
                         row_weekday = wd
                         continue
