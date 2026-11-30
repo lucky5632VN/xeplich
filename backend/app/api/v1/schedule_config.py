@@ -4,16 +4,23 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
-from app.models.schedule_config import Period, ScheduleSession
-from app.models.timetable import TeacherUnavailability, TimetableEntry
+from app.models.academic import SchoolClass
+from app.models.schedule_config import Period, ScheduleSession, SchoolSessionWeekday, SchoolWeek
+from app.models.timetable import ClassBlockedSlot, SchoolEvent, TeacherUnavailability, TimetableEntry
 from app.models.user import User
 from app.schemas.schedule_config import (
+    ClassBlockedSlotCreate,
+    ClassBlockedSlotResponse,
     PeriodCreate,
     PeriodResponse,
     PeriodUpdate,
     ScheduleSessionCreate,
     ScheduleSessionResponse,
     ScheduleSessionUpdate,
+    SchoolEventCreate,
+    SchoolEventResponse,
+    SessionWeekdayResponse,
+    SessionWeekdayUpsert,
 )
 
 router = APIRouter(tags=["schedule-config"])
@@ -188,5 +195,133 @@ def delete_period(
             detail=f"Không thể xoá tiết học vì còn dữ liệu tham chiếu tại: {', '.join(refs)}.",
         )
     db.delete(period)
+    db.commit()
+
+
+# --- Session Weekdays ---
+@router.get("/session-weekdays", response_model=list[SessionWeekdayResponse])
+def list_session_weekdays(
+    session_id: int | None = Query(default=None),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[SchoolSessionWeekday]:
+    stmt = select(SchoolSessionWeekday).order_by(SchoolSessionWeekday.session_id, SchoolSessionWeekday.weekday)
+    if session_id is not None:
+        stmt = stmt.where(SchoolSessionWeekday.session_id == session_id)
+    return list(db.execute(stmt).scalars().all())
+
+
+@router.post("/session-weekdays", response_model=SessionWeekdayResponse)
+def upsert_session_weekday(
+    payload: SessionWeekdayUpsert,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> SchoolSessionWeekday:
+    if db.get(ScheduleSession, payload.session_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy buổi học.")
+    item = db.execute(
+        select(SchoolSessionWeekday).where(
+            SchoolSessionWeekday.session_id == payload.session_id,
+            SchoolSessionWeekday.weekday == payload.weekday,
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        item = SchoolSessionWeekday(**payload.model_dump())
+        db.add(item)
+    else:
+        item.is_active = payload.is_active
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+# --- School Events ---
+@router.get("/school-events", response_model=list[SchoolEventResponse])
+def list_school_events(
+    school_week_id: int | None = Query(default=None),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[SchoolEvent]:
+    stmt = select(SchoolEvent).order_by(SchoolEvent.weekday, SchoolEvent.period_id)
+    if school_week_id is not None:
+        stmt = stmt.where(SchoolEvent.school_week_id == school_week_id)
+    return list(db.execute(stmt).scalars().all())
+
+
+@router.post("/school-events", response_model=SchoolEventResponse, status_code=status.HTTP_201_CREATED)
+def create_school_event(
+    payload: SchoolEventCreate,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> SchoolEvent:
+    if db.get(SchoolWeek, payload.school_week_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tuần học.")
+    if db.get(Period, payload.period_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tiết học.")
+    if payload.scope == "class" and (payload.class_id is None or db.get(SchoolClass, payload.class_id) is None):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Sự kiện theo lớp phải chọn lớp hợp lệ.")
+    ev = SchoolEvent(**payload.model_dump())
+    db.add(ev)
+    db.commit()
+    db.refresh(ev)
+    return ev
+
+
+@router.delete("/school-events/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_school_event(
+    event_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    ev = db.get(SchoolEvent, event_id)
+    if ev is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy sự kiện.")
+    db.delete(ev)
+    db.commit()
+
+
+# --- Class Blocked Slots ---
+@router.get("/class-blocked-slots", response_model=list[ClassBlockedSlotResponse])
+def list_class_blocked_slots(
+    school_week_id: int | None = Query(default=None),
+    class_id: int | None = Query(default=None),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ClassBlockedSlot]:
+    stmt = select(ClassBlockedSlot)
+    if school_week_id is not None:
+        stmt = stmt.where(ClassBlockedSlot.school_week_id == school_week_id)
+    if class_id is not None:
+        stmt = stmt.where(ClassBlockedSlot.class_id == class_id)
+    return list(db.execute(stmt).scalars().all())
+
+
+@router.post("/class-blocked-slots", response_model=ClassBlockedSlotResponse, status_code=status.HTTP_201_CREATED)
+def create_class_blocked_slot(
+    payload: ClassBlockedSlotCreate,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> ClassBlockedSlot:
+    if db.get(SchoolClass, payload.class_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy lớp học.")
+    if db.get(Period, payload.period_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tiết học.")
+    slot = ClassBlockedSlot(**payload.model_dump())
+    db.add(slot)
+    db.commit()
+    db.refresh(slot)
+    return slot
+
+
+@router.delete("/class-blocked-slots/{slot_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_class_blocked_slot(
+    slot_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    slot = db.get(ClassBlockedSlot, slot_id)
+    if slot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy ô chặn.")
+    db.delete(slot)
     db.commit()
 

@@ -1,6 +1,6 @@
 from datetime import date, time
 
-from sqlalchemy import Date, ForeignKey, Integer, JSON, String, Text, Time, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Integer, JSON, String, Text, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -34,11 +34,12 @@ class ScheduleSession(Base):
 
 
 class Period(Base):
-    """Tiết học thuộc một buổi học."""
+    """Tiết học hoặc khối tiết thuộc một buổi học (block_size = 1 hoặc 2)."""
 
     __tablename__ = "periods"
     __table_args__ = (
         UniqueConstraint("session_id", "index_in_session", name="uq_period_session_index"),
+        CheckConstraint("block_size IN (1, 2)", name="ck_periods_block_size"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -48,10 +49,30 @@ class Period(Base):
         nullable=False,
     )
     index_in_session: Mapped[int] = mapped_column(Integer, nullable=False)
+    block_size: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     start_time: Mapped[time | None] = mapped_column(Time, nullable=True)
     end_time: Mapped[time | None] = mapped_column(Time, nullable=True)
 
     session: Mapped["ScheduleSession"] = relationship(back_populates="periods")
+
+
+class SchoolSessionWeekday(Base):
+    """Thứ học được bật theo từng buổi (sáng và chiều có thể khác nhau)."""
+
+    __tablename__ = "school_sessions_weekdays"
+    __table_args__ = (
+        UniqueConstraint("session_id", "weekday", name="uq_session_weekday"),
+        CheckConstraint("weekday BETWEEN 2 AND 8", name="ck_session_weekdays_range"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("schedule_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
 
 
 class SchoolWeek(Base):

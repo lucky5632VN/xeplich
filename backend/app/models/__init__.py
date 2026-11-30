@@ -10,9 +10,21 @@ from app.models.academic import (
     TeacherSubject,
 )
 from app.models.room import Room
-from app.models.schedule_config import Period, ScheduleSession, SchoolWeek, SystemSetting
+from app.models.schedule_config import (
+    Period,
+    ScheduleSession,
+    SchoolSessionWeekday,
+    SchoolWeek,
+    SystemSetting,
+)
 from app.models.teacher import PendingTeacherAlias, Teacher, TeacherAlias
-from app.models.timetable import TeacherUnavailability, TimetableChangeLog, TimetableEntry
+from app.models.timetable import (
+    ClassBlockedSlot,
+    SchoolEvent,
+    TeacherUnavailability,
+    TimetableChangeLog,
+    TimetableEntry,
+)
 from app.models.user import User
 
 __all__ = [
@@ -20,12 +32,15 @@ __all__ = [
     "Assignment",
     "AssignmentRequest",
     "ClassSubjectRequirement",
+    "ClassBlockedSlot",
     "CurriculumGroup",
     "CurriculumGroupRequirement",
     "Period",
     "Room",
     "ScheduleSession",
     "SchoolClass",
+    "SchoolEvent",
+    "SchoolSessionWeekday",
     "SchoolWeek",
     "Subject",
     "SystemSetting",

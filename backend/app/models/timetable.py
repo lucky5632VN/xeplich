@@ -154,3 +154,65 @@ class TimetableChangeLog(Base):
     before_data: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
     after_data: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
 
+
+class SchoolEvent(Base):
+    """Sự kiện toàn trường hoặc theo lớp (ví dụ: Họp CB chặn mọi lớp và GV)."""
+
+    __tablename__ = "school_events"
+    __table_args__ = (
+        CheckConstraint("weekday BETWEEN 2 AND 8", name="ck_school_events_weekday_range"),
+        CheckConstraint("scope IN ('school', 'class')", name="ck_school_events_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
+    period_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("periods.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    scope: Mapped[str] = mapped_column(String(20), nullable=False)  # 'school' | 'class'
+    class_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("classes.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    is_blocking: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+
+
+class ClassBlockedSlot(Base):
+    """Ô chặn ('x') của từng lớp (không xếp học vào ô này)."""
+
+    __tablename__ = "class_blocked_slots"
+    __table_args__ = (
+        CheckConstraint("weekday BETWEEN 2 AND 8", name="ck_class_blocked_slots_weekday_range"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("classes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
+    period_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("periods.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+

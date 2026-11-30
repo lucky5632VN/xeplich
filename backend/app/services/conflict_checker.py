@@ -52,6 +52,24 @@ class PeriodInfo:
     id: int
     session_id: int
     index_in_session: int
+    block_size: int = 1
+
+
+@dataclass(frozen=True)
+class SchoolEventInfo:
+    weekday: int
+    period_id: int
+    scope: str
+    class_id: int | None
+    title: str
+    is_blocking: bool
+
+
+@dataclass(frozen=True)
+class ClassBlockedSlotInfo:
+    class_id: int
+    weekday: int
+    period_id: int
 
 
 @dataclass(frozen=True)
@@ -96,6 +114,9 @@ def check_timetable_conflicts(
     unavailabilities: list[UnavailabilityInfo],
     assigned_triples: set[tuple[int, int, int]],
     config: ConflictConfig,
+    session_weekdays_map: dict[int, set[int]] | None = None,
+    events: list[SchoolEventInfo] | None = None,
+    blocked_slots: list[ClassBlockedSlotInfo] | None = None,
 ) -> ConflictResult:
     """Hàm thuần tuý kiểm tra lỗi cứng và cảnh báo mềm cho một tiết TKB dự kiến."""
     hard_errors: list[ConflictIssue] = []
@@ -142,6 +163,45 @@ def check_timetable_conflicts(
                 message=f"Thứ {candidate.weekday} hiện chưa được bật trong cấu hình tuần học.",
             )
         )
+    if period is not None and session_weekdays_map and period.session_id in session_weekdays_map:
+        if candidate.weekday not in session_weekdays_map[period.session_id]:
+            hard_errors.append(
+                ConflictIssue(
+                    code="SESSION_WEEKDAY_DISABLED",
+                    message=f"Buổi học này không hoạt động vào Thứ {candidate.weekday}.",
+                )
+            )
+
+    if events:
+        for ev in events:
+            if (
+                ev.is_blocking
+                and ev.weekday == candidate.weekday
+                and ev.period_id == candidate.period_id
+                and (ev.scope == "school" or (ev.scope == "class" and ev.class_id == candidate.class_id))
+            ):
+                hard_errors.append(
+                    ConflictIssue(
+                        code="BLOCKED_BY_EVENT",
+                        message=f"Ô này bị chặn bởi sự kiện: {ev.title}.",
+                    )
+                )
+                break
+
+    if blocked_slots:
+        for bs in blocked_slots:
+            if (
+                bs.class_id == candidate.class_id
+                and bs.weekday == candidate.weekday
+                and bs.period_id == candidate.period_id
+            ):
+                hard_errors.append(
+                    ConflictIssue(
+                        code="CLASS_SLOT_BLOCKED",
+                        message="Ô này đã bị đánh dấu chặn ('x') cho lớp học.",
+                    )
+                )
+                break
 
     # 2. Kiểm tra phân công giảng dạy
     if (candidate.class_id, candidate.subject_id, candidate.teacher_id) not in assigned_triples:

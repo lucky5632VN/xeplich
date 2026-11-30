@@ -7,16 +7,23 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.settings import get_effective_settings
 from app.models.academic import Assignment, AssignmentRequest, SchoolClass, Subject
-from app.models.schedule_config import Period, SchoolWeek
+from app.models.schedule_config import Period, SchoolSessionWeekday, SchoolWeek
 from app.models.teacher import Teacher
-from app.models.timetable import TeacherUnavailability, TimetableEntry
+from app.models.timetable import (
+    ClassBlockedSlot,
+    SchoolEvent,
+    TeacherUnavailability,
+    TimetableEntry,
+)
 from app.services.conflict_checker import (
     CandidateEntry,
+    ClassBlockedSlotInfo,
     ClassInfo,
     ConflictConfig,
     ConflictResult,
     ExistingEntry,
     PeriodInfo,
+    SchoolEventInfo,
     SubjectInfo,
     TeacherInfo,
     UnavailabilityInfo,
@@ -34,6 +41,9 @@ class TimetableValidationContext:
     unavailabilities: list[UnavailabilityInfo]
     assigned_triples: set[tuple[int, int, int]]
     config: ConflictConfig
+    session_weekdays_map: dict[int, set[int]]
+    events: list[SchoolEventInfo]
+    blocked_slots: list[ClassBlockedSlotInfo]
 
 
 def load_validation_context(db: Session, school_week_id: int) -> TimetableValidationContext:
@@ -81,7 +91,12 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         for s in db.execute(select(Subject)).scalars().all()
     }
     periods_by_id = {
-        p.id: PeriodInfo(id=p.id, session_id=p.session_id, index_in_session=p.index_in_session)
+        p.id: PeriodInfo(
+            id=p.id,
+            session_id=p.session_id,
+            index_in_session=p.index_in_session,
+            block_size=p.block_size,
+        )
         for p in db.execute(select(Period)).scalars().all()
     }
     unavailabilities = [
@@ -112,6 +127,40 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
                 assigned_triples.discard((req.class_id, req.subject_id, req.to_teacher_id))
                 assigned_triples.add((req.class_id, req.subject_id, req.from_teacher_id))
 
+    session_weekdays_map: dict[int, set[int]] = {}
+    for sw in db.execute(select(SchoolSessionWeekday)).scalars().all():
+        bucket = session_weekdays_map.setdefault(sw.session_id, set())
+        if sw.is_active:
+            bucket.add(sw.weekday)
+
+    events = [
+        SchoolEventInfo(
+            weekday=ev.weekday,
+            period_id=ev.period_id,
+            scope=ev.scope,
+            class_id=ev.class_id,
+            title=ev.title,
+            is_blocking=ev.is_blocking,
+        )
+        for ev in db.execute(
+            select(SchoolEvent).where(SchoolEvent.school_week_id == school_week_id)
+        ).scalars().all()
+    ]
+
+    blocked_slots = [
+        ClassBlockedSlotInfo(
+            class_id=bs.class_id,
+            weekday=bs.weekday,
+            period_id=bs.period_id,
+        )
+        for bs in db.execute(
+            select(ClassBlockedSlot).where(
+                (ClassBlockedSlot.school_week_id == school_week_id)
+                | (ClassBlockedSlot.school_week_id.is_(None))
+            )
+        ).scalars().all()
+    ]
+
     return TimetableValidationContext(
         existing_entries=existing_entries,
         teachers_by_id=teachers_by_id,
@@ -121,6 +170,9 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         unavailabilities=unavailabilities,
         assigned_triples=assigned_triples,
         config=config,
+        session_weekdays_map=session_weekdays_map,
+        events=events,
+        blocked_slots=blocked_slots,
     )
 
 
@@ -138,6 +190,9 @@ def validate_candidate(
         unavailabilities=ctx.unavailabilities,
         assigned_triples=ctx.assigned_triples,
         config=ctx.config,
+        session_weekdays_map=ctx.session_weekdays_map,
+        events=ctx.events,
+        blocked_slots=ctx.blocked_slots,
     )
 
 

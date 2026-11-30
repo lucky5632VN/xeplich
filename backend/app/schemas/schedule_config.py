@@ -27,6 +27,7 @@ class ScheduleSessionResponse(BaseModel):
 class PeriodCreate(BaseModel):
     session_id: int
     index_in_session: int = Field(..., ge=1)
+    block_size: int = Field(default=1, ge=1, le=2)
     start_time: time | None = None
     end_time: time | None = None
 
@@ -34,6 +35,7 @@ class PeriodCreate(BaseModel):
 class PeriodUpdate(BaseModel):
     session_id: int | None = None
     index_in_session: int | None = Field(default=None, ge=1)
+    block_size: int | None = Field(default=None, ge=1, le=2)
     start_time: time | None = None
     end_time: time | None = None
 
@@ -44,8 +46,69 @@ class PeriodResponse(BaseModel):
     id: int
     session_id: int
     index_in_session: int
+    block_size: int
     start_time: time | None = None
     end_time: time | None = None
+
+
+# --- Session Weekdays ---
+class SessionWeekdayUpsert(BaseModel):
+    session_id: int
+    weekday: int = Field(..., ge=2, le=8)
+    is_active: bool = True
+
+
+class SessionWeekdayResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    session_id: int
+    weekday: int
+    is_active: bool
+
+
+# --- School Events ---
+class SchoolEventCreate(BaseModel):
+    school_week_id: int
+    weekday: int = Field(..., ge=2, le=8)
+    period_id: int
+    scope: str = Field(..., pattern="^(school|class)$")
+    class_id: int | None = None
+    title: str = Field(..., min_length=1, max_length=200)
+    is_blocking: bool = True
+
+
+class SchoolEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    school_week_id: int
+    weekday: int
+    period_id: int
+    scope: str
+    class_id: int | None = None
+    title: str
+    is_blocking: bool
+
+
+# --- Class Blocked Slots ---
+class ClassBlockedSlotCreate(BaseModel):
+    school_week_id: int | None = None
+    class_id: int
+    weekday: int = Field(..., ge=2, le=8)
+    period_id: int
+    reason: str | None = None
+
+
+class ClassBlockedSlotResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    school_week_id: int | None = None
+    class_id: int
+    weekday: int
+    period_id: int
+    reason: str | None = None
 
 
 # --- School Weeks ---
