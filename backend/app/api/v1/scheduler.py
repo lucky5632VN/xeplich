@@ -159,6 +159,14 @@ def auto_generate_timetable(
         select(SchoolWeekRule).where(SchoolWeekRule.school_week_id == week_id)
     ).scalars().all()
     is_holiday = any(r.rule_key == "holiday" and bool(r.value) for r in week_rules)
+    multi_class_overrides: dict[int, bool] = {}
+    for r in week_rules:
+        if r.rule_key == "allow_multi_class_same_slot_overrides" and isinstance(r.value, dict):
+            for k, v in r.value.items():
+                try:
+                    multi_class_overrides[int(k)] = bool(v)
+                except (TypeError, ValueError):
+                    continue
 
     week_reqs = db.execute(
         select(SchoolWeekClassRequirement).where(
@@ -252,7 +260,9 @@ def auto_generate_timetable(
                 is_heavy=s.is_heavy,
                 is_active=s.is_active,
                 auto_schedule=s.auto_schedule,
-                allow_multi_class_same_slot=s.allow_multi_class_same_slot,
+                allow_multi_class_same_slot=multi_class_overrides.get(
+                    s.id, s.allow_multi_class_same_slot
+                ),
             )
             for s in db.execute(select(Subject)).scalars().all()
         ],

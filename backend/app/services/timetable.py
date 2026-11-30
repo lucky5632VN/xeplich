@@ -15,7 +15,7 @@ from app.models.timetable import (
     TeacherUnavailability,
     TimetableEntry,
 )
-from app.models.weekly_config import SchoolWeekAssignment
+from app.models.weekly_config import SchoolWeekAssignment, SchoolWeekRule
 from app.services.conflict_checker import (
     CandidateEntry,
     ClassBlockedSlotInfo,
@@ -88,12 +88,25 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         c.id: ClassInfo(id=c.id, name=c.name, is_active=c.is_active)
         for c in db.execute(select(SchoolClass)).scalars().all()
     }
+    week_rules = db.execute(
+        select(SchoolWeekRule).where(SchoolWeekRule.school_week_id == school_week_id)
+    ).scalars().all()
+    multi_class_overrides: dict[int, bool] = {}
+    for r in week_rules:
+        if r.rule_key == "allow_multi_class_same_slot_overrides" and isinstance(r.value, dict):
+            for k, v in r.value.items():
+                try:
+                    multi_class_overrides[int(k)] = bool(v)
+                except (TypeError, ValueError):
+                    continue
     subjects_by_id = {
         s.id: SubjectInfo(
             id=s.id,
             name=s.name,
             is_active=s.is_active,
-            allow_multi_class_same_slot=s.allow_multi_class_same_slot,
+            allow_multi_class_same_slot=multi_class_overrides.get(
+                s.id, s.allow_multi_class_same_slot
+            ),
         )
         for s in db.execute(select(Subject)).scalars().all()
     }

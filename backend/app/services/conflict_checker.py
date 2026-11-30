@@ -107,6 +107,20 @@ class ConflictResult:
         return len(self.hard_errors) > 0
 
 
+def is_a2_multi_class_allowed(
+    *,
+    weekday: int,
+    period_index_in_session: int | None,
+    subject_allow_multi_class_same_slot: bool,
+) -> bool:
+    """Ngoại lệ A2 dùng chung cho conflict_checker và bộ giải CP-SAT."""
+    return (
+        bool(subject_allow_multi_class_same_slot)
+        and weekday == 2
+        and period_index_in_session == 1
+    )
+
+
 def check_timetable_conflicts(
     candidate: CandidateEntry,
     existing_entries: list[ExistingEntry],
@@ -245,12 +259,16 @@ def check_timetable_conflicts(
                 and entry.lesson_group_id == candidate.lesson_group_id
             )
             is_a2_exception = (
-                candidate.weekday == 2
-                and period is not None
-                and period.index_in_session == 1
+                period is not None
                 and subject is not None
-                and bool(getattr(subject, "allow_multi_class_same_slot", False))
                 and entry.subject_id == candidate.subject_id
+                and is_a2_multi_class_allowed(
+                    weekday=candidate.weekday,
+                    period_index_in_session=period.index_in_session,
+                    subject_allow_multi_class_same_slot=bool(
+                        getattr(subject, "allow_multi_class_same_slot", False)
+                    ),
+                )
             )
             if not same_group and not is_a2_exception:
                 hard_errors.append(

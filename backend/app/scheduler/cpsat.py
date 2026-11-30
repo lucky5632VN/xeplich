@@ -4,6 +4,8 @@ import time as time_mod
 
 from ortools.sat.python import cp_model
 
+from app.services.conflict_checker import is_a2_multi_class_allowed
+
 
 @dataclass(frozen=True)
 class SolverTeacher:
@@ -431,7 +433,11 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
                     var = model.NewBoolVar(f"x_{t_id}_{cls.id}_{subj.id}_{wd}_{p.id}")
                     key = (t_id, cls.id, subj.id, wd, p.id)
                     x[key] = var
-                    if subj.allow_multi_class_same_slot and wd == 2 and p.index_in_session == 1:
+                    if is_a2_multi_class_allowed(
+                        weekday=wd,
+                        period_index_in_session=p.index_in_session,
+                        subject_allow_multi_class_same_slot=subj.allow_multi_class_same_slot,
+                    ):
                         a2_slot_vars[(t_id, subj.id, wd, p.id)].append(var)
                     else:
                         by_teacher_slot[(t_id, wd, p.id)].append(var)
@@ -655,12 +661,20 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
                 if w.consecutive_penalty > 0 and t_window_len > 1 and len(sess_periods) >= t_window_len:
                     for start_i in range(len(sess_periods) - t_window_len + 1):
                         win = sess_periods[start_i : start_i + t_window_len]
-                        win_vars = []
+                        slot_active_vars = []
                         for sp in win:
-                            win_vars.extend(by_teacher_day_period.get((t_id, wd, sp.id), []))
-                        if len(win_vars) >= t_window_len:
+                            svars = by_teacher_day_period.get((t_id, wd, sp.id), [])
+                            if not svars:
+                                continue
+                            if len(svars) == 1:
+                                slot_active_vars.append(svars[0])
+                            else:
+                                s_act = model.NewBoolVar("slot_act")
+                                model.AddMaxEquality(s_act, svars)
+                                slot_active_vars.append(s_act)
+                        if len(slot_active_vars) >= t_window_len:
                             over = model.NewBoolVar("consec_over")
-                            model.Add(sum(win_vars) <= eff_max_consec + over)
+                            model.Add(sum(slot_active_vars) <= eff_max_consec + over)
                             penalties.append(w.consecutive_penalty * over)
 
                 # M4: Hạn chế tiết trống (gap) giữa các tiết của GV trong cùng buổi
@@ -738,7 +752,11 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
             room_id = assign.room_id if assign.room_id is not None else cls.default_room_id
             subj = subjects_map[subj_id]
             per = periods_map[p_id]
-            is_a2 = subj.allow_multi_class_same_slot and wd == 2 and per.index_in_session == 1
+            is_a2 = is_a2_multi_class_allowed(
+                weekday=wd,
+                period_index_in_session=per.index_in_session,
+                subject_allow_multi_class_same_slot=subj.allow_multi_class_same_slot,
+            )
             generated.append(
                 GeneratedEntry(
                     weekday=wd,
