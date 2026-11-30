@@ -66,3 +66,54 @@ def test_g12d_afternoon_consecutive_1_period_blocks_and_unplaced_reporting():
     assert len(out.placed_request_ids) == 1
     assert len(out.unplaced_request_ids) == 1
     assert sorted(e.period_id for e in out.entries) == [10, 11]
+
+
+def test_afternoon_reports_max_requests_per_class():
+    # Lớp 1 có 3 yêu cầu, lớp 2 có 1 yêu cầu -> max_requests_per_class == 3
+    inp = AfternoonSolverInput(
+        teachers=[SolverTeacher(1, "GV01", 30, 6, True)],
+        classes=[SolverClass(1, "10A1", None, True), SolverClass(2, "10A2", None, True)],
+        subjects=[SolverSubject(1, "Toán", True, True)],
+        afternoon_periods=[
+            SolverPeriod(10, session_id=2, session_order=2, index_in_session=1, block_size=1),
+            SolverPeriod(11, session_id=2, session_order=2, index_in_session=2, block_size=1),
+        ],
+        requests=[
+            AfternoonRequestItem(id=1, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="makeup"),
+            AfternoonRequestItem(id=2, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="extra"),
+            AfternoonRequestItem(id=3, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="review"),
+            AfternoonRequestItem(id=4, class_id=2, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="extra"),
+        ],
+        existing_entries=[],
+        afternoon_weekdays=[2, 3, 4, 5],
+    )
+    out = solve_afternoon_requests_cpsat(inp)
+    assert out.status in {"OPTIMAL", "FEASIBLE"}
+    assert out.max_requests_per_class == 3
+    assert len(out.placed_request_ids) == 4
+
+
+def test_afternoon_over_capacity_returns_unplaced_with_clear_reason():
+    # Lớp 10A1 có 3 yêu cầu x 2 tiết = 6 tiết chiều, nhưng buổi chiều chỉ có 2 ngày x 2 tiết = 4 ô khả dụng
+    inp = AfternoonSolverInput(
+        teachers=[SolverTeacher(1, "GV01", 30, 6, True)],
+        classes=[SolverClass(1, "10A1", None, True)],
+        subjects=[SolverSubject(1, "Toán", True, True)],
+        afternoon_periods=[
+            SolverPeriod(10, session_id=2, session_order=2, index_in_session=1, block_size=1),
+            SolverPeriod(11, session_id=2, session_order=2, index_in_session=2, block_size=1),
+        ],
+        requests=[
+            AfternoonRequestItem(id=1, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="makeup"),
+            AfternoonRequestItem(id=2, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="extra"),
+            AfternoonRequestItem(id=3, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="review"),
+        ],
+        existing_entries=[],
+        afternoon_weekdays=[2, 3],
+    )
+    out = solve_afternoon_requests_cpsat(inp)
+    assert out.status in {"OPTIMAL", "FEASIBLE"}
+    assert len(out.placed_request_ids) == 2
+    assert len(out.unplaced_request_ids) == 1
+    assert out.max_requests_per_class == 3
+    assert any("vượt sức chứa" in c.lower() for c in out.conflicts)

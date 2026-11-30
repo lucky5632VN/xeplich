@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import time as time_mod
 
@@ -52,6 +52,7 @@ class AfternoonSolverOutput:
     placed_request_ids: list[int]
     unplaced_request_ids: list[int]
     conflicts: list[str]
+    max_requests_per_class: int = 0
 
 
 def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolverOutput:
@@ -59,7 +60,9 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
     start_ts = time_mod.perf_counter()
 
     if not data.requests:
-        return AfternoonSolverOutput("OPTIMAL", 0.0, [], [], [], [])
+        return AfternoonSolverOutput("OPTIMAL", 0.0, [], [], [], [], max_requests_per_class=0)
+
+    max_reqs_per_class = max(Counter(r.class_id for r in data.requests).values(), default=0)
 
     teachers_map = {t.id: t for t in data.teachers if t.is_active}
     classes_map = {c.id: c for c in data.classes if c.is_active}
@@ -68,7 +71,13 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
 
     if not sorted_periods:
         return AfternoonSolverOutput(
-            "INFEASIBLE", 0.0, [], [], [r.id for r in data.requests], ["Không có tiết buổi chiều."]
+            "INFEASIBLE",
+            0.0,
+            [],
+            [],
+            [r.id for r in data.requests],
+            ["Không có tiết buổi chiều."],
+            max_requests_per_class=max_reqs_per_class,
         )
 
     class_blocked = {(b.class_id, b.weekday, b.period_id) for b in data.blocked_slots}
@@ -228,6 +237,7 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
             [],
             [r.id for r in data.requests],
             ["Không tìm được phương án đặt yêu cầu buổi chiều."],
+            max_requests_per_class=max_reqs_per_class,
         )
 
     placed_ids: list[int] = []
@@ -254,6 +264,12 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                     )
                 )
 
+    conflicts: list[str] = []
+    if unplaced_ids:
+        conflicts.append(
+            f"Không thể xếp {len(unplaced_ids)} yêu cầu buổi chiều (vượt sức chứa ô trống hoặc xung đột định mức/lịch bận)."
+        )
+
     status_str = "OPTIMAL" if status_code == cp_model.OPTIMAL else "FEASIBLE"
     return AfternoonSolverOutput(
         status=status_str,
@@ -261,5 +277,6 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
         entries=entries,
         placed_request_ids=sorted(placed_ids),
         unplaced_request_ids=sorted(unplaced_ids),
-        conflicts=[],
+        conflicts=conflicts,
+        max_requests_per_class=max_reqs_per_class,
     )
