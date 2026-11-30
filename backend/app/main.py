@@ -21,6 +21,7 @@ from app.api.v1.teacher_aliases import router as teacher_aliases_router
 from app.api.v1.teacher_subjects import router as teacher_subjects_router
 from app.api.v1.teachers import router as teachers_router
 from app.api.v1.timetable import router as timetable_router
+from app.api.v1.timetable_versions import router as timetable_versions_router
 from app.api.v1.unavailability import router as unavailability_router
 from app.core.config import settings
 
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     application.include_router(rooms_router, prefix="/api/v1")
     application.include_router(settings_router, prefix="/api/v1")
     application.include_router(timetable_router, prefix="/api/v1")
+    application.include_router(timetable_versions_router, prefix="/api/v1")
     application.include_router(lesson_groups_router, prefix="/api/v1")
     application.include_router(scheduler_router, prefix="/api/v1")
     application.include_router(stats_router, prefix="/api/v1")

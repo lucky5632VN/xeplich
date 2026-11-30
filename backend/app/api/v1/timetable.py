@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
-from app.models.timetable import TimetableChangeLog, TimetableEntry
+from app.models.timetable import TimetableChangeLog, TimetableEntry, TimetableVersion
 from app.models.user import User
 from app.schemas.timetable import (
     ConflictIssueSchema,
@@ -50,6 +50,11 @@ def get_week_timetable(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Bạn chỉ được phép xem thời khoá biểu của chính mình.",
             )
+        versions = db.scalars(
+            select(TimetableVersion).where(TimetableVersion.school_week_id == week_id)
+        ).all()
+        if versions and not any(v.status == "published" for v in versions):
+            return []
         stmt = stmt.where(TimetableEntry.teacher_id == current_user.teacher_id)
     else:
         if teacher_id is not None:

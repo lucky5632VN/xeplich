@@ -27,6 +27,7 @@ from app.models.timetable import (
     TeacherUnavailability,
     TimetableChangeLog,
     TimetableEntry,
+    TimetableVersion,
 )
 from app.models.user import User
 
@@ -57,6 +58,7 @@ __all__ = [
     "TeacherUnavailability",
     "TimetableChangeLog",
     "TimetableEntry",
+    "TimetableVersion",
     "User",
 ]
 

@@ -581,7 +581,7 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
     build_elapsed = time_mod.perf_counter() - start_ts
     solver.parameters.max_time_in_seconds = max(0.5, float(data.timeout_seconds) - build_elapsed - 0.5)
     solver.parameters.relative_gap_limit = 0.05
-    solver.parameters.num_search_workers = 4
+    solver.parameters.num_search_workers = 1
     status_code = solver.Solve(model)
     elapsed = round(time_mod.perf_counter() - start_ts, 4)
 

@@ -280,3 +280,44 @@ class ClassBlockedSlot(Base):
     )
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+
+class TimetableVersion(Base):
+    """Phiên bản thời khoá biểu theo tuần (nháp hoặc đã công bố)."""
+
+    __tablename__ = "timetable_versions"
+    __table_args__ = (
+        UniqueConstraint("school_week_id", "version_number", name="uq_timetable_versions_week_num"),
+        CheckConstraint("status IN ('draft', 'published')", name="ck_timetable_versions_status"),
+        Index(
+            "uq_timetable_versions_week_published",
+            "school_week_id",
+            unique=True,
+            sqlite_where=text("status = 'published'"),
+            postgresql_where=text("status = 'published'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    school_week_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
