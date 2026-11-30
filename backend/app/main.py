@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.v1.assignment_requests import router as assignment_requests_router
 from app.api.v1.assignments import router as assignments_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.class_subject_requirements import router as requirements_router
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
     application.include_router(curriculum_groups_router, prefix="/api/v1")
     application.include_router(requirements_router, prefix="/api/v1")
     application.include_router(assignments_router, prefix="/api/v1")
+    application.include_router(assignment_requests_router, prefix="/api/v1")
     application.include_router(schedule_config_router, prefix="/api/v1")
     application.include_router(school_weeks_router, prefix="/api/v1")
     application.include_router(rooms_router, prefix="/api/v1")

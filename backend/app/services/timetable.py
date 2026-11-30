@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.settings import get_effective_settings
-from app.models.academic import Assignment, SchoolClass, Subject
+from app.models.academic import Assignment, AssignmentRequest, SchoolClass, Subject
 from app.models.schedule_config import Period, SchoolWeek
 from app.models.teacher import Teacher
 from app.models.timetable import TeacherUnavailability, TimetableEntry
@@ -97,6 +97,20 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         (a.class_id, a.subject_id, a.teacher_id)
         for a in db.execute(select(Assignment)).scalars().all()
     }
+    # Nếu có yêu cầu đổi phân công đã duyệt mà effective_week.start_date > target_week.start_date,
+    # thì ở target_week (tuần trước khi có hiệu lực) vẫn giữ from_teacher_id.
+    target_week = db.get(SchoolWeek, school_week_id)
+    if target_week is not None:
+        approved_reqs = db.execute(
+            select(AssignmentRequest, SchoolWeek)
+            .join(SchoolWeek, AssignmentRequest.effective_week_id == SchoolWeek.id)
+            .where(AssignmentRequest.status == "approved")
+            .order_by(SchoolWeek.start_date.asc(), AssignmentRequest.id.asc())
+        ).all()
+        for req, eff_week in approved_reqs:
+            if target_week.start_date < eff_week.start_date:
+                assigned_triples.discard((req.class_id, req.subject_id, req.to_teacher_id))
+                assigned_triples.add((req.class_id, req.subject_id, req.from_teacher_id))
 
     return TimetableValidationContext(
         existing_entries=existing_entries,
