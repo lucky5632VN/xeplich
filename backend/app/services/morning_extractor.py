@@ -238,6 +238,7 @@ def extract_and_solve_morning(
     official_key: str,
     out_dir: Path,
     timeout_seconds: int = 30,
+    reference_weight: int = 0,
 ) -> dict:
     """Trích xuất 6 CSV chuẩn, kiểm chứng xung đột, và chạy CP-SAT xếp buổi sáng."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -402,6 +403,19 @@ def extract_and_solve_morning(
     ]
     ts_pairs_full = {(a.teacher_id, a.subject_id) for a in assigns_full}
 
+    ref_entries = [
+        SolverLockedEntry(
+            weekday=e.weekday,
+            period_id=e.period_index,
+            class_id=cls_id_map[e.class_name],
+            subject_id=subj_id_map[e.subject_raw],
+            teacher_id=teacher_id_map[e.teacher_raw],
+            room_id=None,
+        )
+        for e in official.entries
+        if e.teacher_raw and e.class_name in cls_id_map and e.subject_raw in subj_id_map
+    ]
+
     solver_inp = SolverInput(
         teachers=solver_teachers,
         classes=solver_classes,
@@ -418,6 +432,8 @@ def extract_and_solve_morning(
         timeout_seconds=timeout_seconds,
         morning_session_id=1,
         require_morning_full_grid=True,
+        reference_entries=ref_entries if reference_weight > 0 else [],
+        reference_weight=reference_weight,
     )
     solver_out = solve_timetable_cpsat(solver_inp)
 

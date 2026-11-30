@@ -49,10 +49,12 @@ def test_t7_real_6_files_extract_and_solve_morning_zero_hard_errors():
         official_key="TKB_7_CHINH_THUC",
         out_dir=SAMPLES_DIR / "out",
         timeout_seconds=30,
+        reference_weight=5,
     )
     assert summary["classes_not_30"] == []
     assert summary["solver_status"] in {"OPTIMAL", "FEASIBLE"}
     assert summary["solved_entries_count"] == 1110
     assert summary["hard_errors_count"] == 0
     assert summary["solve_time_seconds"] < 30.0
+    assert (1110 - summary["diff_total_vs_official"]) >= 1000
 
