@@ -47,6 +47,7 @@ class SubjectInfo:
     id: int
     name: str
     is_active: bool
+    allow_multi_class_same_slot: bool = False
 
 
 @dataclass(frozen=True)

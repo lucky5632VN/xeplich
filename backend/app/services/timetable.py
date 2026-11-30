@@ -15,6 +15,7 @@ from app.models.timetable import (
     TeacherUnavailability,
     TimetableEntry,
 )
+from app.models.weekly_config import SchoolWeekAssignment
 from app.services.conflict_checker import (
     CandidateEntry,
     ClassBlockedSlotInfo,
@@ -88,7 +89,12 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         for c in db.execute(select(SchoolClass)).scalars().all()
     }
     subjects_by_id = {
-        s.id: SubjectInfo(id=s.id, name=s.name, is_active=s.is_active)
+        s.id: SubjectInfo(
+            id=s.id,
+            name=s.name,
+            is_active=s.is_active,
+            allow_multi_class_same_slot=s.allow_multi_class_same_slot,
+        )
         for s in db.execute(select(Subject)).scalars().all()
     }
     periods_by_id = {
@@ -113,6 +119,10 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         (a.class_id, a.subject_id, a.teacher_id)
         for a in db.execute(select(Assignment)).scalars().all()
     }
+    for swa in db.execute(
+        select(SchoolWeekAssignment).where(SchoolWeekAssignment.school_week_id == school_week_id)
+    ).scalars().all():
+        assigned_triples.add((swa.class_id, swa.subject_id, swa.teacher_id))
     # Nếu có yêu cầu đổi phân công đã duyệt mà effective_week.start_date > target_week.start_date,
     # thì ở target_week (tuần trước khi có hiệu lực) vẫn giữ from_teacher_id.
     target_week = db.get(SchoolWeek, school_week_id)

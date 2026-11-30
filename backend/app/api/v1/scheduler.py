@@ -23,6 +23,12 @@ from app.models.timetable import (
     TimetableEntry,
 )
 from app.models.user import User
+from app.models.weekly_config import (
+    SchoolWeekAssignment,
+    SchoolWeekClassRequirement,
+    SchoolWeekRule,
+    TeacherWeekRule,
+)
 from app.scheduler.cpsat import (
     SolverAssignment,
     SolverBlockedSlot,
@@ -143,14 +149,90 @@ def auto_generate_timetable(
         if not e.is_locked and e.period_id in scoped_period_ids
     ]
 
+    teacher_rules_map = {
+        tr.teacher_id: tr
+        for tr in db.execute(
+            select(TeacherWeekRule).where(TeacherWeekRule.school_week_id == week_id)
+        ).scalars().all()
+    }
+    week_rules = db.execute(
+        select(SchoolWeekRule).where(SchoolWeekRule.school_week_id == week_id)
+    ).scalars().all()
+    is_holiday = any(r.rule_key == "holiday" and bool(r.value) for r in week_rules)
+
+    week_reqs = db.execute(
+        select(SchoolWeekClassRequirement).where(
+            SchoolWeekClassRequirement.school_week_id == week_id
+        )
+    ).scalars().all()
+    if week_reqs:
+        req_map: dict[tuple[int, int], int] = {}
+        for wr in week_reqs:
+            if payload.scope == "morning" and wr.session != "morning":
+                continue
+            if payload.scope == "afternoon" and wr.session != "afternoon":
+                continue
+            req_map[(wr.class_id, wr.subject_id)] = req_map.get((wr.class_id, wr.subject_id), 0) + wr.periods
+        solver_reqs = [
+            SolverRequirement(class_id=c_id, subject_id=s_id, periods_per_week=cnt)
+            for (c_id, s_id), cnt in sorted(req_map.items())
+        ]
+    else:
+        solver_reqs = [
+            SolverRequirement(
+                class_id=r.class_id,
+                subject_id=r.subject_id,
+                periods_per_week=r.periods_per_week,
+            )
+            for r in db.execute(select(ClassSubjectRequirement)).scalars().all()
+        ]
+
+    week_assigns = db.execute(
+        select(SchoolWeekAssignment).where(SchoolWeekAssignment.school_week_id == week_id)
+    ).scalars().all()
+    if week_assigns:
+        solver_assigns = [
+            SolverAssignment(
+                class_id=wa.class_id,
+                subject_id=wa.subject_id,
+                teacher_id=wa.teacher_id,
+                room_id=None,
+                periods_quota=wa.periods_quota,
+            )
+            for wa in week_assigns
+        ]
+    else:
+        solver_assigns = [
+            SolverAssignment(
+                class_id=a.class_id,
+                subject_id=a.subject_id,
+                teacher_id=a.teacher_id,
+                room_id=a.room_id,
+            )
+            for a in db.execute(select(Assignment)).scalars().all()
+        ]
+
     solver_input = SolverInput(
         teachers=[
             SolverTeacher(
                 id=t.id,
                 full_name=t.full_name,
-                max_periods_per_week=t.max_periods_per_week,
-                max_periods_per_day=t.max_periods_per_day,
+                max_periods_per_week=(
+                    teacher_rules_map[t.id].max_per_week
+                    if t.id in teacher_rules_map and teacher_rules_map[t.id].max_per_week is not None
+                    else t.max_periods_per_week
+                ),
+                max_periods_per_day=(
+                    teacher_rules_map[t.id].max_per_day
+                    if t.id in teacher_rules_map and teacher_rules_map[t.id].max_per_day is not None
+                    else t.max_periods_per_day
+                ),
                 is_active=t.is_active,
+                max_consecutive_periods=(
+                    teacher_rules_map[t.id].max_consecutive
+                    if t.id in teacher_rules_map
+                    else None
+                ),
             )
             for t in db.execute(select(Teacher)).scalars().all()
         ],
@@ -169,6 +251,8 @@ def auto_generate_timetable(
                 name=s.name,
                 is_heavy=s.is_heavy,
                 is_active=s.is_active,
+                auto_schedule=s.auto_schedule,
+                allow_multi_class_same_slot=s.allow_multi_class_same_slot,
             )
             for s in db.execute(select(Subject)).scalars().all()
         ],
@@ -182,23 +266,8 @@ def auto_generate_timetable(
             )
             for p in scoped_periods
         ],
-        requirements=[
-            SolverRequirement(
-                class_id=r.class_id,
-                subject_id=r.subject_id,
-                periods_per_week=r.periods_per_week,
-            )
-            for r in db.execute(select(ClassSubjectRequirement)).scalars().all()
-        ],
-        assignments=[
-            SolverAssignment(
-                class_id=a.class_id,
-                subject_id=a.subject_id,
-                teacher_id=a.teacher_id,
-                room_id=a.room_id,
-            )
-            for a in db.execute(select(Assignment)).scalars().all()
-        ],
+        requirements=solver_reqs,
+        assignments=solver_assigns,
         teacher_subject_pairs={
             (ts.teacher_id, ts.subject_id)
             for ts in db.execute(select(TeacherSubject)).scalars().all()
@@ -229,11 +298,14 @@ def auto_generate_timetable(
                 scope=ev.scope,
                 class_id=ev.class_id,
                 is_blocking=ev.is_blocking,
+                block_auto=ev.block_auto,
             )
             for ev in event_rows
         ],
         morning_session_id=morning_session_id,
         require_morning_full_grid=payload.require_morning_full_grid,
+        allow_empty_morning_slots=not payload.require_morning_full_grid,
+        is_holiday_week=is_holiday,
         mode=payload.mode,
         base_entries=base_for_repair if payload.mode == "repair" else [],
     )
@@ -290,6 +362,7 @@ def auto_generate_timetable(
             subject_id=gen.subject_id,
             teacher_id=gen.teacher_id,
             room_id=gen.room_id,
+            allow_multi_class_slot=gen.allow_multi_class_slot,
             is_locked=False,
         )
         db.add(new_entry)
@@ -311,7 +384,7 @@ def auto_generate_timetable(
         db,
         school_week_id=week_id,
         user_id=current_user.id,
-        action="auto_generate",
+        action="repair" if payload.mode == "repair" else "auto_generate",
         summary=(
             f"Xếp TKB tự động ({payload.scope}): {output.status}, "
             f"tạo {len(created_entries)} tiết trong {output.solve_time_seconds}s."
