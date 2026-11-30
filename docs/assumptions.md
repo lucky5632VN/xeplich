@@ -121,21 +121,30 @@ Tài liệu này ghi lại các giả định và quyết định kỹ thuật �
 - `Q2_GDQP_not_p5` (vi phạm: `[8, 11, 11, 10, 12, 10]`): `GDQP` vẫn xuất hiện ở tiết 5 — có cần hạn chế như `GDTC` không?
 - `Q2_GDTC_not_p1` (vi phạm: `[20, 21, 19, 22, 22, 23]`): `GDTC` có được xếp tiết 1 không?
 - `Q3_teacher_max_4_per_day` (vi phạm: `[1, 0, 1, 0, 0, 0]`, ngoại lệ chỉ ở `TKB 3` & `5` do `TN-HN` Thứ 2 Tiết 1): GV có giới hạn tối đa 4 tiết/ngày buổi sáng không?
-- `Q3_teacher_max_3_consec` (vi phạm: `[50..54]`/tuần): GV thường xuyên dạy 4 tiết liên tiếp — ngưỡng thực tế là 4 hay 3?
 - `Q3_teacher_max_1_gap` (vi phạm: `[1, 0, 0, 0, 0, 0]`): Có cần giới hạn tối đa 1 tiết trống/ngày cho GV không?
 
-### Quyết định đã chốt từ nhà trường (Đợt 4 — A1–A12)
-- **A1.** Phân công `(lớp, môn, tuần)` có thể thay đổi bất kỳ lúc nào; riêng môn `TN-HN` GV có thể thay đổi mọi lúc.
-- **A2.** Được phép một GV dạy đồng thời nhiều lớp **chỉ khi** môn có `allow_multi_class_same_slot = true` **và** ở đúng ô `(Thứ 2, tiết 1)`.
-- **A3.** Hoạt động ngoài trời toàn trường không do bộ giải quyết định; thêm sau qua `school_events` (`block_auto=true`), rồi chạy `repair`.
-- **A4.** Môn có `auto_schedule = false` (`GDTC`, `GDQP` — *cần xác nhận*) không do bộ giải đặt; admin xếp tay và khoá trước khi chạy.
-- **A5.** Không có quy tắc phân bố tiết môn trong tuần; chỉ yêu cầu tổng số tiết `(lớp, môn, tuần)` được đáp ứng.
-- **A6.** Số tiết `(lớp, môn, tuần)` cấu hình theo khối/lớp/tuần qua `school_week_class_requirements`, có thao tác sao chép từ tuần trước.
-- **A7.** Không có giới hạn tiết liên tiếp cứng; cấu hình theo GV và tuần (`teacher_week_rules`), mặc định tắt.
-- **A8.** Một `(lớp, môn, tuần)` có thể có nhiều GV (`school_week_assignments`), mỗi GV có `periods_quota` (hoặc `NULL` = không giới hạn).
-- **A9.** Lưới buổi sáng có thể có ô trống (`allow_empty_morning_slots=true`), chỉ yêu cầu tổng yêu cầu ≤ sức chứa.
-- **A10.** Buổi chiều là danh sách `afternoon_requests` theo tuần, đặt vào ô trống buổi chiều (hỗ trợ `block_size = 2`), tính tổng tiết ngày cả sáng lẫn chiều.
-- **A11.** Định mức và miễn giảm GV chưa xác định; dùng giá trị demo (*cần xác nhận*).
-- **A12.** "2 môn năng khiếu/phụ" được hiểu là `GDTC` và `GDQP` (*cần xác nhận*).
+### Định nghĩa chính thức & đo lường `max_consecutive` (Đợt 4-FIX)
+- **Đối tượng:** GV (không phải lớp). Một GV được tính "liên tiếp" khi dạy các tiết kế tiếp nhau trong cùng một buổi, không xét giữa các buổi.
+- **Tiết trống:** Không tính là liên tiếp; bất kỳ tiết trống nào trong khoảng đều cắt chuỗi.
+- **Trùng lớp:** Nếu GV dạy nhiều lớp trong cùng một tiết (ngoại lệ **A2**), chỉ tính là **1 tiết** (`slot_active`).
+- **Kết quả đo lại trên 6 tham chiếu theo định nghĩa mới:**
+  - `max_consecutive = 3`: **0/6 tuần** đạt (số lần `(GV, ngày)` vượt ngưỡng: `[50, 46, 54, 51, 48, 51]`).
+  - `max_consecutive = 4`: **4/6 tuần** đạt (vi phạm: `[1, 0, 1, 0, 0, 0]`, chỉ ở `TKB 3` và `TKB 5`).
+  - `max_consecutive = 5`: **6/6 tuần** đạt (`[0, 0, 0, 0, 0, 0]`, tương đương không chặn trên buổi 5 tiết — phù hợp **A7** mặc định tắt).
+  - **Test kiểm chứng định nghĩa:** `test_max_consecutive_3_in_session_triggers_warning`, `test_max_consecutive_broken_by_gap_no_warning`, `test_max_consecutive_across_lunch_not_counted`, `test_max_consecutive_a2_multi_class_same_slot_counted_once` (`backend/tests/unit/test_dot4_fix_consecutive_and_a2.py`).
+
+### Quyết định đã chốt từ nhà trường (Đợt 4 — A1–A12, kèm mã test)
+- **A1.** Phân công `(lớp, môn, tuần)` có thể thay đổi bất kỳ lúc nào; riêng môn `TN-HN` GV có thể thay đổi mọi lúc. — *Test:* `test_A1_weekly_assignment_isolated_between_weeks`.
+- **A2.** Được phép một GV dạy đồng thời nhiều lớp **chỉ khi** môn có `allow_multi_class_same_slot = true` (hoặc ghi đè theo tuần qua `school_week_rules` `allow_multi_class_same_slot_overrides`) **và** ở đúng ô `(Thứ 2, tiết 1)`, dùng chung hàm `is_a2_multi_class_allowed`. — *Test:* `test_A2_multi_class_allowed_only_mon_p1_and_with_flag`, `test_A2_weekly_override_via_school_week_rules_and_two_path_parity`, `test_A2_solver_and_conflict_checker_identical_decisions`.
+- **A3.** Hoạt động ngoài trời toàn trường không do bộ giải quyết định; thêm sau qua `school_events` (`block_auto=true`), rồi chạy `repair`. — *Test:* `test_A3_blocking_event_and_repair_only_moves_affected`.
+- **A4.** Môn có `auto_schedule = false` (`GDTC`, `GDQP` — *chờ xác nhận*) không do bộ giải đặt; admin xếp tay và khoá trước khi chạy; thiếu sẽ báo `"thiếu tiết xếp tay"`. — *Test:* `test_A4_non_auto_subject_requires_manual_lock`.
+- **A5.** Không có quy tắc phân bố tiết môn trong tuần; chỉ yêu cầu tổng số tiết `(lớp, môn, tuần)` được đáp ứng. — *Test:* `test_A5_no_distribution_rule_3_periods_same_day_valid`.
+- **A6.** Số tiết `(lớp, môn, tuần)` cấu hình theo khối/lớp/tuần qua `school_week_class_requirements`, có thao tác sao chép từ tuần trước. — *Test:* `test_A6_copy_requirements_from_previous_week`.
+- **A7.** Không có giới hạn tiết liên tiếp cứng; cấu hình theo GV và tuần (`teacher_week_rules`), mặc định tắt. — *Test:* `test_A7_teacher_week_rule_consecutive_off_by_default`.
+- **A8.** Một `(lớp, môn, tuần)` có thể có nhiều GV (`school_week_assignments`), mỗi GV có `periods_quota` (hoặc `NULL` = không giới hạn). — *Test:* `test_A8_multi_teacher_quotas_2_and_3_for_5_periods`.
+- **A9.** Lưới buổi sáng có thể có ô trống (`allow_empty_morning_slots=true`), chỉ yêu cầu tổng yêu cầu ≤ sức chứa. — *Test:* `test_A9_empty_slots_allowed_and_over_capacity_rejected`.
+- **A10.** Buổi chiều là danh sách `afternoon_requests` theo tuần, đặt vào ô trống buổi chiều (hỗ trợ `block_size = 2`), tính tổng tiết ngày cả sáng lẫn chiều. — *Test:* `test_A10_afternoon_block_2_and_separate_makeup_extra`.
+- **A11.** *(Chờ nhà trường xác nhận — xem `docs/blockers.md` mục 6)* Định mức và miễn giảm GV chưa xác định; dùng giá trị demo.
+- **A12.** *(Chờ nhà trường xác nhận — xem `docs/blockers.md` mục 6)* "2 môn năng khiếu/phụ" được hiểu là `GDTC` và `GDQP`.
 
 
