@@ -243,7 +243,15 @@ def check_timetable_conflicts(
                 candidate.lesson_group_id is not None
                 and entry.lesson_group_id == candidate.lesson_group_id
             )
-            if not same_group:
+            is_a2_exception = (
+                candidate.weekday == 2
+                and period is not None
+                and period.index_in_session == 1
+                and subject is not None
+                and bool(getattr(subject, "allow_multi_class_same_slot", False))
+                and entry.subject_id == candidate.subject_id
+            )
+            if not same_group and not is_a2_exception:
                 hard_errors.append(
                     ConflictIssue(
                         code="TEACHER_CONFLICT",
