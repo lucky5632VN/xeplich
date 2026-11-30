@@ -9,6 +9,7 @@ from app.models.academic import (
     Subject,
     TeacherSubject,
 )
+from app.models.import_queue import ImportPendingItem
 from app.models.room import Room
 from app.models.schedule_config import (
     Period,
@@ -37,6 +38,7 @@ __all__ = [
     "ClassBlockedSlot",
     "CurriculumGroup",
     "CurriculumGroupRequirement",
+    "ImportPendingItem",
     "LessonGroup",
     "LessonGroupClass",
     "Period",
