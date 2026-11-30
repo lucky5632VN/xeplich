@@ -299,18 +299,42 @@ def test_A6_copy_requirements_from_previous_week(rules_env: dict[str, object]):
     headers: dict[str, str] = rules_env["headers"]  # type: ignore[assignment]
     ids: dict[str, object] = rules_env["ids"]  # type: ignore[assignment]
 
-    client.put(
+    r_put = client.put(
         f"/api/v1/school-weeks/{ids['w1']}/class-requirements",
-        json=[{"class_id": ids["c1"], "subject_id": ids["sub_toan"], "periods": 4, "block_size": 1, "session": "morning", "kind": "normal"}],
+        json=[
+            {"class_id": ids["c1"], "subject_id": ids["sub_toan"], "periods": 4, "block_size": 1, "session": "morning", "kind": "normal"},
+            {"class_id": ids["c2"], "subject_id": ids["sub_tnhn"], "periods": 1, "block_size": 1, "session": "morning", "kind": "normal"},
+        ],
         headers=headers,
     )
-    r_copy = client.post(
+    assert r_put.status_code == 200, r_put.text
+    src_before = client.get(f"/api/v1/school-weeks/{ids['w1']}/class-requirements", headers=headers).json()
+    src_keys_before = sorted((r["class_id"], r["subject_id"], r["periods"], r["block_size"], r["session"], r["kind"]) for r in src_before)
+
+    r_copy1 = client.post(
         f"/api/v1/school-weeks/{ids['w2']}/class-requirements/copy-from/{ids['w1']}",
         headers=headers,
     )
-    assert r_copy.status_code == 200, r_copy.text
-    reqs_w2 = client.get(f"/api/v1/school-weeks/{ids['w2']}/class-requirements", headers=headers).json()
-    assert len(reqs_w2) == 1 and reqs_w2[0]["periods"] == 4
+    assert r_copy1.status_code == 200, r_copy1.text
+    dst_after_1 = client.get(f"/api/v1/school-weeks/{ids['w2']}/class-requirements", headers=headers).json()
+    dst_keys_1 = sorted((r["class_id"], r["subject_id"], r["periods"], r["block_size"], r["session"], r["kind"]) for r in dst_after_1)
+    assert dst_keys_1 == src_keys_before
+
+    # Tuần nguồn không thay đổi
+    src_after = client.get(f"/api/v1/school-weeks/{ids['w1']}/class-requirements", headers=headers).json()
+    src_keys_after = sorted((r["class_id"], r["subject_id"], r["periods"], r["block_size"], r["session"], r["kind"]) for r in src_after)
+    assert src_keys_after == src_keys_before
+
+    # Sao chép hai lần liên tiếp không tạo dòng trùng
+    r_copy2 = client.post(
+        f"/api/v1/school-weeks/{ids['w2']}/class-requirements/copy-from/{ids['w1']}",
+        headers=headers,
+    )
+    assert r_copy2.status_code == 200, r_copy2.text
+    dst_after_2 = client.get(f"/api/v1/school-weeks/{ids['w2']}/class-requirements", headers=headers).json()
+    assert len(dst_after_2) == len(dst_after_1)
+    dst_keys_2 = sorted((r["class_id"], r["subject_id"], r["periods"], r["block_size"], r["session"], r["kind"]) for r in dst_after_2)
+    assert dst_keys_2 == src_keys_before
 
 
 def test_A7_teacher_week_rule_consecutive_off_by_default():
