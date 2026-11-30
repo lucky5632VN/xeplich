@@ -1,13 +1,56 @@
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 
 
+class CurriculumGroup(Base):
+    """Nhóm chương trình học (ví dụ: Khối 10 chuẩn, Khối 10 chọn, Ban A, Ban B)."""
+
+    __tablename__ = "curriculum_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    grade: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+
+
+class CurriculumGroupRequirement(Base):
+    """Số tiết yêu cầu mỗi tuần của một môn thuộc một nhóm chương trình."""
+
+    __tablename__ = "curriculum_group_requirements"
+    __table_args__ = (
+        CheckConstraint(
+            "periods_per_week >= 0",
+            name="ck_curriculum_group_req_periods_non_negative",
+        ),
+    )
+
+    curriculum_group_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("curriculum_groups.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    periods_per_week: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class Subject(Base):
-    """Môn học."""
+    """Môn học (môn biến thể như CĐ, cn, TT, Bù là bản ghi riêng, không tự gộp với môn gốc)."""
 
     __tablename__ = "subjects"
+    __table_args__ = (
+        CheckConstraint(
+            "variant_kind IN ('normal', 'chuyen_de', 'cn', 'tt', 'bu')",
+            name="ck_subjects_variant_kind",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     code: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
@@ -15,6 +58,17 @@ class Subject(Base):
     requires_special_room: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     special_room_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     is_heavy: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    variant_kind: Mapped[str] = mapped_column(
+        String(20),
+        default="normal",
+        server_default="normal",
+        nullable=False,
+    )
+    base_subject_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
 
 
@@ -36,10 +90,16 @@ class SchoolClass(Base):
         ForeignKey("rooms.id", ondelete="SET NULL"),
         nullable=True,
     )
+    curriculum_group_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("curriculum_groups.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     homeroom_teacher = relationship("Teacher", foreign_keys=[homeroom_teacher_id])
     default_room = relationship("Room", foreign_keys=[default_room_id])
+    curriculum_group = relationship("CurriculumGroup", foreign_keys=[curriculum_group_id])
 
 
 class TeacherSubject(Base):

@@ -36,6 +36,8 @@ class SubjectCreate(BaseModel):
     requires_special_room: bool = False
     special_room_type: str | None = Field(default=None, max_length=50)
     is_heavy: bool = False
+    variant_kind: str = Field(default="normal", pattern="^(normal|chuyen_de|cn|tt|bu)$")
+    base_subject_id: int | None = None
     is_active: bool = True
 
 
@@ -45,6 +47,8 @@ class SubjectUpdate(BaseModel):
     requires_special_room: bool | None = None
     special_room_type: str | None = Field(default=None, max_length=50)
     is_heavy: bool | None = None
+    variant_kind: str | None = Field(default=None, pattern="^(normal|chuyen_de|cn|tt|bu)$")
+    base_subject_id: int | None = None
     is_active: bool | None = None
 
 
@@ -57,6 +61,8 @@ class SubjectResponse(BaseModel):
     requires_special_room: bool
     special_room_type: str | None = None
     is_heavy: bool
+    variant_kind: str
+    base_subject_id: int | None = None
     is_active: bool
 
 
@@ -79,6 +85,7 @@ class SchoolClassCreate(BaseModel):
     grade: str | None = Field(default=None, max_length=50)
     homeroom_teacher_id: int | None = None
     default_room_id: int | None = None
+    curriculum_group_id: int | None = None
     is_active: bool = True
 
 
@@ -87,6 +94,7 @@ class SchoolClassUpdate(BaseModel):
     grade: str | None = Field(default=None, max_length=50)
     homeroom_teacher_id: int | None = None
     default_room_id: int | None = None
+    curriculum_group_id: int | None = None
     is_active: bool | None = None
 
 
@@ -98,7 +106,49 @@ class SchoolClassResponse(BaseModel):
     grade: str | None = None
     homeroom_teacher_id: int | None = None
     default_room_id: int | None = None
+    curriculum_group_id: int | None = None
     is_active: bool
+
+
+# --- Curriculum Groups ---
+class CurriculumGroupCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=50)
+    name: str = Field(..., min_length=1, max_length=150)
+    grade: str | None = Field(default=None, max_length=50)
+    description: str | None = None
+    is_active: bool = True
+
+
+class CurriculumGroupUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=50)
+    name: str | None = Field(default=None, min_length=1, max_length=150)
+    grade: str | None = Field(default=None, max_length=50)
+    description: str | None = None
+    is_active: bool | None = None
+
+
+class CurriculumGroupResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    grade: str | None = None
+    description: str | None = None
+    is_active: bool
+
+
+class CurriculumGroupRequirementItem(BaseModel):
+    subject_id: int
+    periods_per_week: int = Field(..., ge=0)
+
+
+class CurriculumGroupRequirementResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    curriculum_group_id: int
+    subject_id: int
+    periods_per_week: int
 
 
 # --- Class Subject Requirements ---

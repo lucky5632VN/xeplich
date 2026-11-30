@@ -2,6 +2,8 @@ from app.core.database import Base
 from app.models.academic import (
     Assignment,
     ClassSubjectRequirement,
+    CurriculumGroup,
+    CurriculumGroupRequirement,
     SchoolClass,
     Subject,
     TeacherSubject,
@@ -16,6 +18,8 @@ __all__ = [
     "Base",
     "Assignment",
     "ClassSubjectRequirement",
+    "CurriculumGroup",
+    "CurriculumGroupRequirement",
     "Period",
     "Room",
     "ScheduleSession",
