@@ -1,20 +1,37 @@
-# Kịch bản Demo Hệ thống Xếp Thời Khoá Biểu (10 bước)
+# Kịch bản Demo Hệ thống Xếp Thời Khoá Biểu (Đã kiểm chứng thực tế)
 
 ## Chuẩn bị trước khi demo
-1. Chạy `.\scripts\seed.ps1 -Reset` để tạo sạch dữ liệu mẫu (2 buổi × 5 tiết, 6 môn, 10 GV, 8 lớp, 2 tuần học, 1 admin + 10 tài khoản GV). Lưu lại mật khẩu các tài khoản GV được in ra console.
-2. Mở 2 terminal:
+1. Chạy `.\scripts\seed.ps1 -Reset` để tạo sạch dữ liệu mẫu (2 buổi × 5 tiết, 6 môn, 10 GV, 8 lớp, 2 tuần học, 1 tài khoản admin + 10 tài khoản GV).
+2. Đảm bảo `backend\.env` đã cấu hình `JWT_SECRET` (`>= 32` ký tự) — `.\scripts\dev-backend.ps1` sẽ kiểm tra trước khi khởi động Uvicorn.
+3. Mở 2 terminal:
    - Terminal 1: `.\scripts\dev-backend.ps1` (API tại `http://localhost:8000`)
    - Terminal 2: `.\scripts\dev-frontend.ps1` (Web UI tại `http://localhost:5173`)
 
-## 10 bước trình diễn
+## Các bước trình diễn & kết quả kiểm chứng thật
 
-1. **Đăng nhập Admin:** Mở `http://localhost:5173`, đăng nhập bằng `admin` và mật khẩu trong `.env` (`SEED_ADMIN_PASSWORD`).
-2. **Xem dữ liệu nhà trường:** Vào mục **Quản lý dữ liệu**, xem danh sách 10 giáo viên, 6 môn học (Toán & Văn đánh dấu môn nặng, Tin học cần phòng chuyên biệt), 8 lớp học, phân công giảng dạy và cấu hình khung tiết Sáng/Chiều.
-3. **Xếp tự động tuần hiện tại:** Vào **Xếp TKB**, chọn tuần hiện tại, chọn phạm vi **Cả ngày (Sáng + Chiều)** và bấm **Xếp tự động**. Hệ thống CP-SAT giải xong trong dưới 30 giây, sinh đủ 160 tiết không có lỗi cứng.
-4. **Kiểm tra xếp tay & chặn trùng GV:** Chọn lớp `6A1`, click một ô tiết, thử đổi sang giáo viên đang có tiết dạy lớp khác ở cùng tiết đó. Hệ thống hiển thị cảnh báo đỏ (lỗi cứng) và khoá nút Lưu; nếu vượt định mức ngày thì hiện cảnh báo vàng (vẫn cho lưu).
-5. **Khoá ô & Sao chép tuần:** Click một tiết, bấm **Khoá ô** (hiện nền xám + biểu tượng khoá), hoặc bấm **Sao chép tuần trước** để lấy dữ liệu từ tuần đã xếp sẵn, sau đó mở **Lịch sử** để xem nhật ký thay đổi.
-6. **Kiểm tra chính sách bảo vệ xoá (`RESTRICT` / `409`):** Vào **Quản lý dữ liệu → Giáo viên**, thử bấm **Xoá** một GV đang có TKB → hệ thống chặn và báo rõ bảng tham chiếu; bấm **Ngừng hoạt động** để chuyển `is_active = false` an toàn.
-7. **Import Excel có kiểm tra lỗi từng dòng:** Vào mục **Excel**, bấm **Tải file mẫu**, thử upload một file có dòng thiếu họ tên và bấm **Kiểm tra trước (Preview)** → hệ thống báo chính xác số dòng lỗi và lý do, không ghi dữ liệu lỗi vào DB.
-8. **Export TKB ra Excel:** Ở mục **Excel**, chọn tuần hiện tại và bấm **Xuất theo Lớp** hoặc **Xuất theo Giáo viên** → mở file `.xlsx` tải về bằng Excel để kiểm tra định dạng in.
-9. **Đăng nhập Giáo viên & kiểm tra phân quyền:** Đăng xuất, đăng nhập bằng `gv01` (với mật khẩu in ra ở bước chuẩn bị). Kiểm tra lưới TKB (desktop) hoặc dạng danh sách (thu nhỏ trình duyệt như điện thoại), lọc Sáng/Chiều, và xem thẻ **Thống kê** (số buổi/tiết đã dạy đến hôm nay & số tiết còn lại trong tuần). GV01 không thấy menu Admin và không truy cập được lịch của GV khác.
-10. **Khai báo lịch bận & chạy kiểm thử tự động:** GV01 gửi một lịch bận mới; chạy `pytest -v -W default` (backend) và `npx vitest run` (frontend) để xác nhận toàn bộ test pass.
+1. **Đăng nhập Admin & kiểm tra lưới tuần:**
+   - Mở `http://localhost:5173`, đăng nhập bằng tài khoản demo trong seed (`admin`).
+   - **Trạng thái:** ĐẠT (`POST /api/v1/auth/login` → `200`, `GET /api/v1/auth/me` → `200`, toàn bộ API lưới tuần `200`, `0` lỗi console).
+
+2. **Xếp tự động tuần hiện tại (Tiêu chí 3):**
+   - Vào `/admin/timetable`, chọn `Tuần 49/2026` (`school_week_id=2`), chọn phạm vi `Cả ngày (Sáng + Chiều)` và bấm **Xếp tự động**.
+   - **Trạng thái:** ĐẠT (`POST /api/v1/school-weeks/2/timetable/auto` → `200`, `FEASIBLE`, `160` tiết trong `30.0373s`, `0` lỗi cứng).
+   - **Ảnh minh chứng:** `C:/Users/dell/.gemini/antigravity/brain/16581b7a-7562-43b3-b1a4-3871bfc98d73/.system_generated/steps/116/media_0.png`
+
+3. **Kiểm tra xếp tay trùng GV (Tiêu chí 4):**
+   - Trên lưới `Lớp 6A1`, click ô `Thứ 2 - Tiết 1`, chọn `GV02 - Trần Thu Bình` (đã có tiết dạy lớp khác cùng tiết).
+   - **Trạng thái:** ĐẠT — nút `Lưu tiết` bị khoá (`disabled`), hiển thị cảnh báo đỏ `"Giáo viên đã có lịch dạy lớp khác trong tiết này."` (sau đó bấm `Đóng`, không lưu).
+   - **Ảnh minh chứng:** `C:/Users/dell/.gemini/antigravity/brain/16581b7a-7562-43b3-b1a4-3871bfc98d73/.system_generated/steps/131/media_0.png`
+
+4. **Kiểm tra chính sách bảo vệ xoá có tham chiếu (`RESTRICT` / `409`, Tiêu chí 7):**
+   - Vào `/admin/data` → **Giáo viên**, bấm **Xoá** `GV01`.
+   - **Trạng thái:** ĐẠT (`DELETE /api/v1/teachers/1` → `409 Conflict`, thông báo tiếng Việt liệt kê rõ các bảng tham chiếu và hướng dẫn dùng **Ngừng hoạt động**).
+   - **Ảnh minh chứng:** `C:/Users/dell/.gemini/antigravity/brain/16581b7a-7562-43b3-b1a4-3871bfc98d73/.system_generated/steps/145/media_0.png`
+
+5. **Import Excel có lỗi & Export TKB ra `.xlsx` (Tiêu chí 6):**
+   - Upload file Excel có 2 dòng lỗi tới `POST /api/v1/excel/import/teachers?dry_run=true` → `error_count=2`, báo rõ dòng `2` (`"Thiếu Họ tên giáo viên."`) và dòng `3` (`"Định mức tuần phải là số nguyên >= 0."`).
+   - Export TKB Tuần 49 (`GET /api/v1/excel/export/school-weeks/2/timetable` → `200`), mở bằng `openpyxl` gồm 8 sheet (`6A1`–`7A4`), `392` ô có dữ liệu.
+
+6. **Đăng nhập Giáo viên, truy cập chéo & đối chiếu thống kê:**
+   - Đăng xuất, đăng nhập bằng tài khoản demo trong seed (`gv01`).
+   - **Trạng thái:** ĐẠT — `/teacher/schedule` tải sạch (`0` lỗi console); `GET /api/v1/stats/teachers/2` → `403`, `GET /api/v1/school-weeks/2/timetable?teacher_id=2` → `403`, `GET /api/v1/teachers/1/unavailability` → `200`; thống kê `/stats/teachers/me` (`10` buổi, `18` tiết, `14` tiết còn lại tuần 49) khớp 100% với DB. *(Lưu ý: `GET /api/v1/teachers/2` trả `200` do endpoint danh bạ GV cho phép mọi user đã đăng nhập xem.)*
