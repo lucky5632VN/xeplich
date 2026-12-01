@@ -72,6 +72,11 @@ export function AdminAfternoonPage() {
   const [newWeekNum, setNewWeekNum] = useState<number>(14);
   const [newWeekStart, setNewWeekStart] = useState<string>("2026-12-07");
   const [copyFromCurrent, setCopyFromCurrent] = useState<boolean>(true);
+  const [deductScheduled, setDeductScheduled] = useState<boolean>(false);
+
+  // Chế độ Đổi chỗ 2 tiết trực tiếp trên lưới
+  const [swapMode, setSwapMode] = useState(false);
+  const [swapFirstEntry, setSwapFirstEntry] = useState<TimetableEntry | null>(null);
 
   // Bảng theo dõi số tiết theo GV & Lớp + highlight GV trên lưới
   const [showStatsPanel, setShowStatsPanel] = useState(false);
@@ -312,9 +317,10 @@ export function AdminAfternoonPage() {
         }),
       });
       if (copyFromCurrent && weekId > 0) {
-        await apiFetch(`/school-weeks/${created.id}/afternoon-requests/copy-from/${weekId}`, {
-          method: "POST",
-        });
+        await apiFetch(
+          `/school-weeks/${created.id}/afternoon-requests/copy-from/${weekId}?deduct_scheduled=${deductScheduled ? "true" : "false"}`,
+          { method: "POST" }
+        );
       }
       return created;
     },
@@ -439,6 +445,29 @@ export function AdminAfternoonPage() {
     },
     onError: (e: unknown) => {
       setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không lưu được số tiết còn lại." });
+    },
+  });
+
+  const swapMut = useMutation({
+    mutationFn: async (body: {
+      entry_id_1: number;
+      entry_id_2?: number;
+      target_weekday?: number;
+      target_period_id?: number;
+    }) => {
+      return apiFetch<{ status: string }>(`/school-weeks/${weekId}/timetable/swap`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["timetable", weekId] });
+      setSwapFirstEntry(null);
+      setBanner({ type: "ok", text: "Đã hoán đổi / chuyển tiết thành công." });
+    },
+    onError: (e: unknown) => {
+      setSwapFirstEntry(null);
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thể đổi chỗ 2 tiết (trùng lịch hoặc bị khoá)." });
     },
   });
 
@@ -761,6 +790,22 @@ export function AdminAfternoonPage() {
 
           <button
             type="button"
+            onClick={() => {
+              setSwapMode((v) => !v);
+              setSwapFirstEntry(null);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-medium cursor-pointer ${
+              swapMode
+                ? "border-blue-600 bg-blue-600 text-white"
+                : "border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+            }`}
+            title="Bấm chọn 2 ô trên lưới để hoán đổi vị trí hoặc chuyển sang ô trống"
+          >
+            {swapMode ? (swapFirstEntry ? "Chọn ô đích..." : "Đang Đổi chỗ (Bấm ô 1)") : "Đổi chỗ 2 tiết"}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowStatsPanel((v) => !v)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-medium cursor-pointer ${
               showStatsPanel
@@ -1059,8 +1104,20 @@ export function AdminAfternoonPage() {
                         return (
                           <td
                             key={`${cls.id}-${wd}-${p.id}`}
-                            onClick={() => openCellModal(cls, wd, p, entry, blocked)}
-                            className={`border border-slate-300 px-1.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-blue-400 ${cellColor}`}
+                            onClick={() => {
+                              if (swapMode) {
+                                if (!swapFirstEntry) {
+                                  setSwapFirstEntry(entry);
+                                } else {
+                                  swapMut.mutate({ entry_id_1: swapFirstEntry.id, entry_id_2: entry.id });
+                                }
+                              } else {
+                                openCellModal(cls, wd, p, entry, blocked);
+                              }
+                            }}
+                            className={`border border-slate-300 px-1.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-blue-400 ${cellColor} ${
+                              swapFirstEntry?.id === entry.id ? "ring-2 ring-blue-600 bg-blue-100" : ""
+                            }`}
                           >
                             <div className="flex items-center justify-center gap-1 font-medium">
                               {entry.is_locked && <Lock className="w-3 h-3 text-slate-500 shrink-0" />}
@@ -1076,7 +1133,22 @@ export function AdminAfternoonPage() {
                       return (
                         <td
                           key={`${cls.id}-${wd}-${p.id}`}
-                          onClick={() => openCellModal(cls, wd, p, undefined, undefined)}
+                          onClick={() => {
+                            if (swapMode && swapFirstEntry) {
+                              if (swapFirstEntry.class_id === cls.id) {
+                                swapMut.mutate({
+                                  entry_id_1: swapFirstEntry.id,
+                                  target_weekday: wd,
+                                  target_period_id: p.id,
+                                });
+                              } else {
+                                setBanner({ type: "err", text: "Chỉ chuyển sang ô trống của cùng lớp, hoặc chọn 1 tiết khác để hoán đổi." });
+                                setSwapFirstEntry(null);
+                              }
+                            } else {
+                              openCellModal(cls, wd, p, undefined, undefined);
+                            }
+                          }}
                           className={`border border-slate-300 px-1.5 py-1 text-center text-slate-300 cursor-pointer hover:bg-blue-50/50 ${
                             p.index_in_session >= 2 && !allowP34 ? "bg-slate-50/70" : ""
                           }`}
@@ -1353,11 +1425,24 @@ export function AdminAfternoonPage() {
                           ? ` — dạy: ${taughtClasses.slice(0, 4).join(", ")}... (${taughtClasses.length} lớp)`
                           : ` — dạy: ${taughtClasses.join(", ")} (${taughtClasses.length} lớp)`
                         : "";
+                    const busyAtSlot = editingCell
+                      ? entries.find(
+                          (e) =>
+                            e.teacher_id === t.id &&
+                            e.weekday === editingCell.weekday &&
+                            e.period_id === editingCell.period.id &&
+                            e.id !== editingCell.entry?.id,
+                        )
+                      : undefined;
+                    const slotStatus = busyAtSlot
+                      ? ` [Đang dạy ${classMap[busyAtSlot.class_id]?.name ?? ""}]`
+                      : " [Rảnh]";
                     return (
                       <option key={t.id} value={t.id}>
                         {t.code}
                         {t.full_name !== t.code ? ` (${t.full_name})` : ""}
-                        {isAssigned ? " [Phân công lớp]" : ""}
+                        {isAssigned ? " ★" : ""}
+                        {slotStatus}
                         {classInfo}
                       </option>
                     );
@@ -1560,17 +1645,29 @@ export function AdminAfternoonPage() {
                 />
               </div>
               {weekId > 0 && (
-                <label className="col-span-2 flex items-center gap-2 text-xs text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={copyFromCurrent}
-                    onChange={(e) => setCopyFromCurrent(e.target.checked)}
-                  />
-                  <span>
-                    <Copy className="w-3.5 h-3.5 inline mr-1" />
-                    Sao chép yêu cầu buổi chiều &amp; cấu hình +3,4 từ Tuần {activeWeek?.week_number}
-                  </span>
-                </label>
+                <div className="col-span-2 space-y-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={copyFromCurrent}
+                      onChange={(e) => setCopyFromCurrent(e.target.checked)}
+                    />
+                    <span>
+                      <Copy className="w-3.5 h-3.5 inline mr-1" />
+                      Sao chép yêu cầu buổi chiều &amp; cấu hình +3,4 từ Tuần {activeWeek?.week_number}
+                    </span>
+                  </label>
+                  {copyFromCurrent && (
+                    <label className="flex items-center gap-2 text-xs text-emerald-800 cursor-pointer pl-5">
+                      <input
+                        type="checkbox"
+                        checked={deductScheduled}
+                        onChange={(e) => setDeductScheduled(e.target.checked)}
+                      />
+                      <span>Tự động trừ số tiết đã xếp ở Tuần {activeWeek?.week_number} (chỉ chuyển phần còn lại)</span>
+                    </label>
+                  )}
+                </div>
               )}
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

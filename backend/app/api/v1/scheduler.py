@@ -118,7 +118,12 @@ def auto_generate_timetable(
 
     require_approval = bool(eff["require_unavailability_approval"])
     effective_unavail_statuses = {"approved"} if require_approval else {"approved", "pending"}
-    unavail_rows = db.execute(select(TeacherUnavailability)).scalars().all()
+    unavail_rows = db.execute(
+        select(TeacherUnavailability).where(
+            (TeacherUnavailability.school_week_id == week_id)
+            | (TeacherUnavailability.school_week_id.is_(None))
+        )
+    ).scalars().all()
 
     session_wd_rows = db.execute(select(SchoolSessionWeekday)).scalars().all()
     session_weekdays_map: dict[int, list[int]] = {}
@@ -241,6 +246,9 @@ def auto_generate_timetable(
                     if t.id in teacher_rules_map
                     else None
                 ),
+                reduction_periods=t.reduction_periods,
+                avoid_first_period=t.avoid_first_period,
+                avoid_morning_last_and_afternoon_first=t.avoid_morning_last_and_afternoon_first,
             )
             for t in db.execute(select(Teacher)).scalars().all()
         ],
@@ -287,10 +295,15 @@ def auto_generate_timetable(
             SolverUnavailability(
                 teacher_id=u.teacher_id,
                 weekday=u.weekday,
-                period_id=u.period_id,
+                period_id=p.id if (u.period_id is None and u.session_id is not None) else u.period_id,
             )
             for u in unavail_rows
             if u.status in effective_unavail_statuses
+            for p in (
+                [sp for sp in scoped_periods if sp.session_id == u.session_id]
+                if (u.period_id is None and u.session_id is not None)
+                else [None]
+            )
         ],
         active_weekdays=[int(d) for d in eff["active_weekdays"]],
         enable_rooms=bool(eff["enable_rooms"]),

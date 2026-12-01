@@ -14,6 +14,10 @@ export interface Teacher {
   full_name: string;
   max_periods_per_week: number;
   max_periods_per_day: number;
+  concurrent_role?: string | null;
+  reduction_periods?: number;
+  avoid_first_period?: boolean;
+  avoid_morning_last_and_afternoon_first?: boolean;
   is_active: boolean;
 }
 
@@ -135,6 +139,8 @@ export interface Unavailability {
   teacher_id: number;
   weekday: number;
   period_id: number | null;
+  school_week_id?: number | null;
+  session_id?: number | null;
   reason: string | null;
   status: "pending" | "approved" | "rejected";
 }

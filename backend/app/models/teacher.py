@@ -18,6 +18,12 @@ class Teacher(Base):
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     max_periods_per_week: Mapped[int] = mapped_column(Integer, nullable=False)
     max_periods_per_day: Mapped[int] = mapped_column(Integer, nullable=False)
+    concurrent_role: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    reduction_periods: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    avoid_first_period: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    avoid_morning_last_and_afternoon_first: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 

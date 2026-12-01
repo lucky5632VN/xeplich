@@ -180,6 +180,17 @@ class TeacherUnavailability(Base):
         nullable=False,
         index=True,
     )
+    school_week_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("school_weeks.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("schedule_sessions.id", ondelete="CASCADE"),
+        nullable=True,
+    )
     weekday: Mapped[int] = mapped_column(Integer, nullable=False)
     period_id: Mapped[int | None] = mapped_column(
         Integer,

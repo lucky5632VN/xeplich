@@ -43,6 +43,7 @@ class AfternoonSolverInput:
     blocked_slots: list[SolverBlockedSlot] = field(default_factory=list)
     school_events: list[SolverSchoolEvent] = field(default_factory=list)
     allow_p34_class_ids: set[int] | None = None
+    morning_last_period_ids: set[int] = field(default_factory=set)
     random_seed: int | None = None
     timeout_seconds: int = 30
 
@@ -246,7 +247,8 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
             model.Add(sum(p34_list) <= sum(makeup_p12))
 
     for t_id, teacher in teachers_map.items():
-        rem_w = max(0, teacher.max_periods_per_week - existing_teacher_week.get(t_id, 0))
+        eff_week_max = max(0, teacher.max_periods_per_week - teacher.reduction_periods)
+        rem_w = max(0, eff_week_max - existing_teacher_week.get(t_id, 0))
         if t_id in by_teacher_week:
             model.Add(sum(v * cnt for v, cnt in by_teacher_week[t_id]) <= rem_w)
         for wd in data.afternoon_weekdays:
@@ -254,13 +256,39 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
             if (t_id, wd) in by_teacher_day:
                 model.Add(sum(v * cnt for v, cnt in by_teacher_day[(t_id, wd)]) <= rem_d)
 
+    # Nguyện vọng tránh dạy Tiết cuối sáng + Tiết 1,2 chiều cùng ngày
+    soft_morning_aft_penalties: list[cp_model.IntVar] = []
+    if data.morning_last_period_ids:
+        teacher_has_morning_last = {
+            (ee.teacher_id, ee.weekday)
+            for ee in data.existing_entries
+            if ee.period_id in data.morning_last_period_ids
+        }
+        for (rid, wd, pids), var in x.items():
+            req = req_by_id[rid]
+            t_obj = teachers_map.get(req.teacher_id)
+            if t_obj and t_obj.avoid_morning_last_and_afternoon_first:
+                if (req.teacher_id, wd) in teacher_has_morning_last and any(
+                    pid in p12_period_ids for pid in pids
+                ):
+                    soft_morning_aft_penalties.append(var)
+
     if req_satisfied:
         if data.random_seed is not None:
             rng = random.Random(data.random_seed)
             rand_terms = [rng.randint(1, 50) * v for v in x.values()]
-            model.Maximize(10000 * sum(req_satisfied.values()) - 100 * sum(p34_vars) + sum(rand_terms))
+            model.Maximize(
+                10000 * sum(req_satisfied.values())
+                - 100 * sum(p34_vars)
+                - 30 * sum(soft_morning_aft_penalties)
+                + sum(rand_terms)
+            )
         else:
-            model.Maximize(1000 * sum(req_satisfied.values()) - sum(p34_vars))
+            model.Maximize(
+                1000 * sum(req_satisfied.values())
+                - sum(p34_vars)
+                - 10 * sum(soft_morning_aft_penalties)
+            )
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = float(data.timeout_seconds)

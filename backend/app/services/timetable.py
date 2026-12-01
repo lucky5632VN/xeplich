@@ -78,7 +78,7 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         t.id: TeacherInfo(
             id=t.id,
             full_name=t.full_name,
-            max_periods_per_week=t.max_periods_per_week,
+            max_periods_per_week=max(0, t.max_periods_per_week - t.reduction_periods),
             max_periods_per_day=t.max_periods_per_day,
             is_active=t.is_active,
         )
@@ -119,15 +119,34 @@ def load_validation_context(db: Session, school_week_id: int) -> TimetableValida
         )
         for p in db.execute(select(Period)).scalars().all()
     }
-    unavailabilities = [
-        UnavailabilityInfo(
-            teacher_id=u.teacher_id,
-            weekday=u.weekday,
-            period_id=u.period_id,
-            status=u.status,
+    unavailabilities: list[UnavailabilityInfo] = []
+    unavail_rows = db.execute(
+        select(TeacherUnavailability).where(
+            (TeacherUnavailability.school_week_id == school_week_id)
+            | (TeacherUnavailability.school_week_id.is_(None))
         )
-        for u in db.execute(select(TeacherUnavailability)).scalars().all()
-    ]
+    ).scalars().all()
+    for u in unavail_rows:
+        if u.period_id is None and u.session_id is not None:
+            for p_id, p_info in periods_by_id.items():
+                if p_info.session_id == u.session_id:
+                    unavailabilities.append(
+                        UnavailabilityInfo(
+                            teacher_id=u.teacher_id,
+                            weekday=u.weekday,
+                            period_id=p_id,
+                            status=u.status,
+                        )
+                    )
+        else:
+            unavailabilities.append(
+                UnavailabilityInfo(
+                    teacher_id=u.teacher_id,
+                    weekday=u.weekday,
+                    period_id=u.period_id,
+                    status=u.status,
+                )
+            )
     assigned_triples = {
         (a.class_id, a.subject_id, a.teacher_id)
         for a in db.execute(select(Assignment)).scalars().all()

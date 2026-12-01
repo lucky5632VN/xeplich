@@ -492,9 +492,21 @@ export function AdminTimetablePage() {
                   onChange={(e) => setFormTeacherId(Number(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg px-3 py-2"
                 >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>{t.code} - {t.full_name}</option>
-                  ))}
+                  {teachers.map((t) => {
+                    const busy = entries.find(
+                      (e) =>
+                        e.teacher_id === t.id &&
+                        e.weekday === editingSlot.weekday &&
+                        e.period_id === editingSlot.periodId &&
+                        e.id !== editingSlot.entry?.id,
+                    );
+                    const clsName = busy ? classes.find((c) => c.id === busy.class_id)?.name : undefined;
+                    return (
+                      <option key={t.id} value={t.id}>
+                        {t.code} - {t.full_name} {busy ? `[Đang dạy ${clsName ?? ""}]` : "[Rảnh]"}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 

@@ -15,6 +15,8 @@ class TeacherStatsResponse(BaseModel):
 class UnavailabilityCreate(BaseModel):
     weekday: int = Field(..., ge=2, le=8)
     period_id: int | None = None
+    school_week_id: int | None = None
+    session_id: int | None = None
     reason: str | None = None
 
 
@@ -29,6 +31,8 @@ class UnavailabilityResponse(BaseModel):
     teacher_id: int
     weekday: int
     period_id: int | None = None
+    school_week_id: int | None = None
+    session_id: int | None = None
     reason: str | None = None
     status: str
 

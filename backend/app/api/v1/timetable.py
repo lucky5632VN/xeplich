@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -191,6 +192,123 @@ def update_timetable_entry(
             ConflictIssueSchema(code=w.code, message=w.message) for w in result.soft_warnings
         ],
     )
+
+
+class TimetableSwapRequest(BaseModel):
+    entry_id_1: int
+    entry_id_2: int | None = None
+    target_weekday: int | None = None
+    target_period_id: int | None = None
+
+
+@router.post("/school-weeks/{week_id}/timetable/swap")
+def swap_timetable_entries(
+    week_id: int,
+    payload: TimetableSwapRequest,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Hoán đổi vị trí 2 tiết TKB hoặc chuyển 1 tiết sang ô trống (có kiểm tra xung đột)."""
+    ensure_week_exists(db, week_id)
+    e1 = db.get(TimetableEntry, payload.entry_id_1)
+    if e1 is None or e1.school_week_id != week_id:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiết thứ nhất trong tuần này.")
+    if e1.is_locked:
+        raise HTTPException(status_code=400, detail="Tiết thứ nhất đang bị khoá, vui lòng mở khoá trước.")
+
+    if payload.entry_id_2 is not None:
+        e2 = db.get(TimetableEntry, payload.entry_id_2)
+        if e2 is None or e2.school_week_id != week_id:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tiết thứ hai trong tuần này.")
+        if e2.is_locked:
+            raise HTTPException(status_code=400, detail="Tiết thứ hai đang bị khoá, vui lòng mở khoá trước.")
+        if e1.id == e2.id:
+            return {"status": "no_change"}
+
+        w1, p1 = e1.weekday, e1.period_id
+        w2, p2 = e2.weekday, e2.period_id
+        # Tạm dời để tránh đụng unique constraint khi flush trên SQLite
+        e1.weekday = 8
+        e1.period_id = p2
+        db.flush()
+        e2.weekday = w1
+        e2.period_id = p1
+        db.flush()
+        e1.weekday = w2
+        db.flush()
+
+        ctx = load_validation_context(db, week_id)
+        for ent in (e1, e2):
+            res = validate_candidate(
+                ctx,
+                CandidateEntry(
+                    entry_id=ent.id,
+                    school_week_id=week_id,
+                    weekday=ent.weekday,
+                    period_id=ent.period_id,
+                    class_id=ent.class_id,
+                    subject_id=ent.subject_id,
+                    teacher_id=ent.teacher_id,
+                    room_id=ent.room_id,
+                ),
+            )
+            if res.has_hard_errors:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": "Không thể hoán đổi do vi phạm ràng buộc cứng.",
+                        "hard_errors": [{"code": e.code, "message": e.message} for e in res.hard_errors],
+                    },
+                )
+        log_timetable_change(
+            db,
+            school_week_id=week_id,
+            user_id=current_user.id,
+            action="manual_swap",
+            summary=f"Hoán đổi tiết #{e1.id} và #{e2.id}.",
+        )
+        db.commit()
+        return {"status": "swapped"}
+
+    if payload.target_weekday is None or payload.target_period_id is None:
+        raise HTTPException(status_code=400, detail="Cần chọn ô đích để chuyển tiết.")
+
+    e1.weekday = payload.target_weekday
+    e1.period_id = payload.target_period_id
+    db.flush()
+    ctx = load_validation_context(db, week_id)
+    res = validate_candidate(
+        ctx,
+        CandidateEntry(
+            entry_id=e1.id,
+            school_week_id=week_id,
+            weekday=e1.weekday,
+            period_id=e1.period_id,
+            class_id=e1.class_id,
+            subject_id=e1.subject_id,
+            teacher_id=e1.teacher_id,
+            room_id=e1.room_id,
+        ),
+    )
+    if res.has_hard_errors:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Không thể chuyển tiết sang ô này do vi phạm ràng buộc cứng.",
+                "hard_errors": [{"code": e.code, "message": e.message} for e in res.hard_errors],
+            },
+        )
+    log_timetable_change(
+        db,
+        school_week_id=week_id,
+        user_id=current_user.id,
+        action="manual_move",
+        summary=f"Chuyển tiết #{e1.id} sang Thứ {payload.target_weekday}.",
+    )
+    db.commit()
+    return {"status": "moved"}
 
 
 @router.delete("/timetable/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)

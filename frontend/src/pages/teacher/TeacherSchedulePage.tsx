@@ -23,6 +23,7 @@ export function TeacherSchedulePage() {
   const [sessionFilter, setSessionFilter] = useState<"all" | "1" | "2">("all");
   const [unavailWeekday, setUnavailWeekday] = useState<number>(2);
   const [unavailPeriodId, setUnavailPeriodId] = useState<string>("");
+  const [unavailWeekId, setUnavailWeekId] = useState<number>(0); // 0 = mọi tuần
   const [unavailReason, setUnavailReason] = useState<string>("");
 
   const { data: weeks = [] } = useQuery({ queryKey: ["weeks"], queryFn: () => apiFetch<SchoolWeek[]>("/school-weeks") });
@@ -34,11 +35,23 @@ export function TeacherSchedulePage() {
   const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: () => apiFetch<SystemSettings>("/settings") });
 
   const weekId = selectedWeekId || weeks[0]?.id || 0;
+  const activeWeekIdx = weeks.findIndex((w) => w.id === weekId);
+  const prevWeek = activeWeekIdx > 0 ? weeks[activeWeekIdx - 1] : activeWeekIdx === 0 && weeks.length > 1 ? weeks[1] : undefined;
+  const prevWeekId =
+    prevWeek && weeks[activeWeekIdx] && prevWeek.week_number < weeks[activeWeekIdx].week_number
+      ? prevWeek.id
+      : 0;
 
   const { data: entries = [] } = useQuery({
     queryKey: ["my-timetable", weekId],
     queryFn: () => apiFetch<TimetableEntry[]>(`/school-weeks/${weekId}/timetable`),
     enabled: weekId > 0,
+  });
+
+  const { data: prevEntries = [] } = useQuery({
+    queryKey: ["my-timetable", prevWeekId],
+    queryFn: () => apiFetch<TimetableEntry[]>(`/school-weeks/${prevWeekId}/timetable`),
+    enabled: prevWeekId > 0,
   });
 
   const { data: stats } = useQuery({
@@ -54,15 +67,21 @@ export function TeacherSchedulePage() {
   });
 
   const addUnavail = useMutation({
-    mutationFn: () =>
-      apiFetch(`/teachers/${user!.teacher_id}/unavailability`, {
+    mutationFn: () => {
+      const isSession = unavailPeriodId.startsWith("session:");
+      const sessionId = isSession ? Number(unavailPeriodId.replace("session:", "")) : null;
+      const periodId = !isSession && unavailPeriodId ? Number(unavailPeriodId) : null;
+      return apiFetch(`/teachers/${user!.teacher_id}/unavailability`, {
         method: "POST",
         body: JSON.stringify({
           weekday: unavailWeekday,
-          period_id: unavailPeriodId ? Number(unavailPeriodId) : null,
+          period_id: periodId,
+          session_id: sessionId,
+          school_week_id: unavailWeekId > 0 ? unavailWeekId : null,
           reason: unavailReason || null,
         }),
-      }),
+      });
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["my-unavail", user?.teacher_id] });
       setUnavailReason("");
@@ -89,6 +108,14 @@ export function TeacherSchedulePage() {
     }
     return m;
   }, [entries]);
+
+  const prevLookup = useMemo(() => {
+    const m = new Map<string, TimetableEntry>();
+    for (const e of prevEntries) {
+      m.set(`${e.weekday}-${e.period_id}`, e);
+    }
+    return m;
+  }, [prevEntries]);
 
   return (
     <div className="space-y-6">
@@ -167,11 +194,26 @@ export function TeacherSchedulePage() {
                   </td>
                   {weekdays.map((wd) => {
                     const e = lookup.get(`${wd}-${period.id}`);
+                    const prevE = prevWeekId > 0 ? prevLookup.get(`${wd}-${period.id}`) : undefined;
+                    const isChanged =
+                      Boolean(e) &&
+                      prevWeekId > 0 &&
+                      (!prevE || prevE.class_id !== e!.class_id || prevE.subject_id !== e!.subject_id);
                     return (
-                      <td key={wd} className="p-2 border-l border-slate-200">
+                      <td
+                        key={wd}
+                        className={`p-2 border-l border-slate-200 ${isChanged ? "bg-amber-50/70 ring-1 ring-inset ring-amber-300" : ""}`}
+                      >
                         {e ? (
                           <div>
-                            <div className="font-semibold text-slate-900">{subjectMap[e.subject_id]?.name}</div>
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="font-semibold text-slate-900">{subjectMap[e.subject_id]?.name}</span>
+                              {isChanged && (
+                                <span className="px-1 py-0.2 rounded bg-amber-500 text-white text-[10px] font-semibold">
+                                  Mới / Đổi
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs text-slate-600">Lớp {classMap[e.class_id]?.name}</div>
                             {e.room_id && <div className="text-xs text-blue-600">{roomMap[e.room_id]?.name}</div>}
                           </div>
@@ -226,7 +268,19 @@ export function TeacherSchedulePage() {
       {user?.teacher_id && (
         <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-4">
           <h2 className="font-semibold text-slate-900">Khai báo lịch bận</h2>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+            <select
+              value={unavailWeekId}
+              onChange={(e) => setUnavailWeekId(Number(e.target.value))}
+              className="border border-slate-300 rounded-lg px-3 py-2 text-sm"
+            >
+              <option value={0}>Mọi tuần (cố định)</option>
+              {weeks.map((w) => (
+                <option key={w.id} value={w.id}>
+                  Chỉ Tuần {w.week_number}/{w.year}
+                </option>
+              ))}
+            </select>
             <select
               value={unavailWeekday}
               onChange={(e) => setUnavailWeekday(Number(e.target.value))}
@@ -242,6 +296,11 @@ export function TeacherSchedulePage() {
               className="border border-slate-300 rounded-lg px-3 py-2 text-sm"
             >
               <option value="">Cả ngày</option>
+              {sessions.map((s) => (
+                <option key={`s-${s.id}`} value={`session:${s.id}`}>
+                  Cả buổi {s.name}
+                </option>
+              ))}
               {periods.map((p) => (
                 <option key={p.id} value={p.id}>
                   {sessionMap[p.session_id]?.name} - Tiết {p.index_in_session}
@@ -264,16 +323,25 @@ export function TeacherSchedulePage() {
 
           {unavailList.length > 0 && (
             <ul className="space-y-1 text-sm">
-              {unavailList.map((u) => (
-                <li key={u.id} className="flex items-center justify-between py-1 border-b border-slate-100">
-                  <span>
-                    {formatWeekday(u.weekday)} —{" "}
-                    {u.period_id ? `Tiết ${periodMap[u.period_id]?.index_in_session}` : "Cả ngày"} (
-                    {u.reason || "Không có lý do"})
-                  </span>
-                  <span className="text-xs px-2 py-0.5 rounded bg-slate-100">{u.status}</span>
-                </li>
-              ))}
+              {unavailList.map((u) => {
+                const wObj = u.school_week_id ? weeks.find((w) => w.id === u.school_week_id) : null;
+                const scopeText = u.period_id
+                  ? `Tiết ${periodMap[u.period_id]?.index_in_session}`
+                  : u.session_id
+                    ? `Cả buổi ${sessionMap[u.session_id]?.name ?? ""}`
+                    : "Cả ngày";
+                return (
+                  <li key={u.id} className="flex items-center justify-between py-1 border-b border-slate-100">
+                    <span>
+                      <span className="font-medium text-blue-700 mr-1.5">
+                        [{wObj ? `Tuần ${wObj.week_number}` : "Mọi tuần"}]
+                      </span>
+                      {formatWeekday(u.weekday)} — {scopeText} ({u.reason || "Không có lý do"})
+                    </span>
+                    <span className="text-xs px-2 py-0.5 rounded bg-slate-100">{u.status}</span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

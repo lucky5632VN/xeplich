@@ -15,6 +15,9 @@ class SolverTeacher:
     max_periods_per_day: int
     is_active: bool
     max_consecutive_periods: int | None = None
+    reduction_periods: int = 0
+    avoid_first_period: bool = False
+    avoid_morning_last_and_afternoon_first: bool = False
 
 
 @dataclass(frozen=True)
@@ -279,9 +282,10 @@ def _diagnose_infeasibility(data: SolverInput) -> list[str]:
 
     for t_id, needed in teacher_req_totals.items():
         t = teachers_map[t_id]
-        if needed > t.max_periods_per_week:
+        eff_week_max = max(0, t.max_periods_per_week - t.reduction_periods)
+        if needed > eff_week_max:
             reasons.append(
-                f"Giáo viên {t.full_name} được phân công {needed} tiết/tuần, vượt định mức ({t.max_periods_per_week} tiết)."
+                f"Giáo viên {t.full_name} được phân công {needed} tiết/tuần, vượt định mức ({eff_week_max} tiết)."
             )
         available_slots = total_slots - len(unavail_slots_by_teacher[t_id])
         if needed > available_slots:
@@ -598,7 +602,8 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
 
     # 5. Tổng tiết GV/tuần và GV/ngày không vượt ngưỡng (nhân block_size)
     for t_id, teacher in teachers_map.items():
-        remaining_week = teacher.max_periods_per_week - locked_teacher_week_counts.get(t_id, 0)
+        eff_week_max = max(0, teacher.max_periods_per_week - teacher.reduction_periods)
+        remaining_week = eff_week_max - locked_teacher_week_counts.get(t_id, 0)
         if remaining_week < 0:
             elapsed = round(time_mod.perf_counter() - start_ts, 4)
             return SolverOutput(
@@ -690,10 +695,13 @@ def solve_timetable_cpsat(data: SolverInput) -> SolverOutput:
                             )
                             penalties.append(w.class_gap_penalty * gap)
 
-    # M3: Ưu tiên môn nặng vào buổi sáng (session_order == 1)
+    # M3: Ưu tiên môn nặng vào buổi sáng (session_order == 1) & nguyện vọng tránh Tiết 1 sáng
     for (t_id, cls_id, subj_id, wd, p_id), var in x.items():
-        if subjects_map[subj_id].is_heavy and periods_map[p_id].session_order > 1:
+        per = periods_map[p_id]
+        if subjects_map[subj_id].is_heavy and per.session_order > 1:
             penalties.append(w.heavy_afternoon_penalty * var)
+        if teachers_map[t_id].avoid_first_period and per.session_order == 1 and per.index_in_session == 1:
+            penalties.append(5 * var)
 
     # M5: Chế độ repair — phạt mỗi ô thay đổi so với base_entries
     base_key_set = {

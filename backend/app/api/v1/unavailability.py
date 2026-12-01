@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.api.v1.settings import get_effective_settings
 from app.core.database import get_db
-from app.models.schedule_config import Period
+from app.models.schedule_config import Period, ScheduleSession, SchoolWeek
 from app.models.teacher import Teacher
 from app.models.timetable import TeacherUnavailability
 from app.models.user import User
@@ -29,6 +29,7 @@ def _ensure_teacher_access(current_user: User, teacher_id: int) -> None:
 @router.get("", response_model=list[UnavailabilityResponse])
 def list_unavailability(
     teacher_id: int,
+    school_week_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[TeacherUnavailability]:
@@ -40,6 +41,11 @@ def list_unavailability(
         .where(TeacherUnavailability.teacher_id == teacher_id)
         .order_by(TeacherUnavailability.weekday, TeacherUnavailability.period_id)
     )
+    if school_week_id is not None:
+        stmt = stmt.where(
+            (TeacherUnavailability.school_week_id == school_week_id)
+            | (TeacherUnavailability.school_week_id.is_(None))
+        )
     return list(db.execute(stmt).scalars().all())
 
 
@@ -55,6 +61,10 @@ def create_unavailability(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy giáo viên.")
     if payload.period_id is not None and db.get(Period, payload.period_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tiết học.")
+    if payload.school_week_id is not None and db.get(SchoolWeek, payload.school_week_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tuần học.")
+    if payload.session_id is not None and db.get(ScheduleSession, payload.session_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy buổi học.")
 
     eff = get_effective_settings(db)
     require_approval = bool(eff["require_unavailability_approval"])
@@ -64,6 +74,8 @@ def create_unavailability(
         teacher_id=teacher_id,
         weekday=payload.weekday,
         period_id=payload.period_id,
+        school_week_id=payload.school_week_id,
+        session_id=payload.session_id,
         reason=payload.reason,
         status=initial_status,
     )

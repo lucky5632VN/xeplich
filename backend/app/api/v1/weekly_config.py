@@ -498,6 +498,33 @@ def solve_afternoon_requests(
             except (TypeError, ValueError):
                 continue
 
+    morning_session = db.scalar(select(ScheduleSession).where(ScheduleSession.order_index == 1))
+    morning_last_period_ids: set[int] = set()
+    if morning_session:
+        m_periods = [p for p in all_periods if p.session_id == morning_session.id]
+        if m_periods:
+            max_idx = max(p.index_in_session for p in m_periods)
+            morning_last_period_ids = {p.id for p in m_periods if p.index_in_session == max_idx}
+
+    unavail_rows = db.scalars(
+        select(TeacherUnavailability).where(
+            (TeacherUnavailability.school_week_id == week_id)
+            | (TeacherUnavailability.school_week_id.is_(None))
+        )
+    ).all()
+    solver_unavails: list[SolverUnavailability] = []
+    for u in unavail_rows:
+        if u.period_id is None and u.session_id is not None:
+            for p in aft_periods:
+                if p.session_id == u.session_id:
+                    solver_unavails.append(
+                        SolverUnavailability(teacher_id=u.teacher_id, weekday=u.weekday, period_id=p.id)
+                    )
+        else:
+            solver_unavails.append(
+                SolverUnavailability(teacher_id=u.teacher_id, weekday=u.weekday, period_id=u.period_id)
+            )
+
     out = solve_afternoon_requests_cpsat(
         AfternoonSolverInput(
             teachers=[
@@ -507,6 +534,9 @@ def solve_afternoon_requests(
                     max_periods_per_week=t.max_periods_per_week,
                     max_periods_per_day=t.max_periods_per_day,
                     is_active=t.is_active,
+                    reduction_periods=t.reduction_periods,
+                    avoid_first_period=t.avoid_first_period,
+                    avoid_morning_last_and_afternoon_first=t.avoid_morning_last_and_afternoon_first,
                 )
                 for t in db.scalars(select(Teacher)).all()
             ],
@@ -531,12 +561,10 @@ def solve_afternoon_requests(
             requests=req_items,
             existing_entries=existing_entries,
             existing_period_block_sizes=block_sizes,
-            unavailabilities=[
-                SolverUnavailability(teacher_id=u.teacher_id, weekday=u.weekday, period_id=u.period_id)
-                for u in db.scalars(select(TeacherUnavailability)).all()
-            ],
+            unavailabilities=solver_unavails,
             afternoon_weekdays=aft_wds,
             allow_p34_class_ids=allow_p34_class_ids,
+            morning_last_period_ids=morning_last_period_ids,
             random_seed=random_seed,
             blocked_slots=[
                 SolverBlockedSlot(class_id=b.class_id, weekday=b.weekday, period_id=b.period_id)
@@ -604,10 +632,13 @@ def solve_afternoon_requests(
 def copy_afternoon_config_from_week(
     week_id: int,
     source_week_id: int,
+    deduct_scheduled: bool = Query(default=False),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
-    """Sao chép yêu cầu buổi chiều, phân công tuần và cấu hình +3,4 từ tuần nguồn sang tuần đích."""
+    """Sao chép yêu cầu buổi chiều, phân công tuần và cấu hình +3,4 từ tuần nguồn sang tuần đích.
+    Nếu deduct_scheduled=True, tự động trừ đi số tiết buổi chiều đã xếp ở tuần nguồn (chỉ chuyển phần còn lại).
+    """
     ensure_week_exists(db, week_id)
     ensure_week_exists(db, source_week_id)
     if week_id == source_week_id:
@@ -619,18 +650,75 @@ def copy_afternoon_config_from_week(
     db.flush()
 
     src_reqs = list(db.scalars(select(AfternoonRequest).where(AfternoonRequest.school_week_id == source_week_id)).all())
-    for sr in src_reqs:
-        db.add(
-            AfternoonRequest(
-                school_week_id=week_id,
-                class_id=sr.class_id,
-                subject_id=sr.subject_id,
-                periods=sr.periods,
-                block_size=sr.block_size,
-                kind=sr.kind,
-                note=sr.note,
+    copied_count = 0
+
+    if not deduct_scheduled:
+        for sr in src_reqs:
+            db.add(
+                AfternoonRequest(
+                    school_week_id=week_id,
+                    class_id=sr.class_id,
+                    subject_id=sr.subject_id,
+                    periods=sr.periods,
+                    block_size=sr.block_size,
+                    kind=sr.kind,
+                    note=sr.note,
+                )
             )
+            copied_count += 1
+    else:
+        aft_session = db.scalar(select(ScheduleSession).where(ScheduleSession.order_index == 2))
+        aft_periods = (
+            db.scalars(select(Period).where(Period.session_id == aft_session.id)).all() if aft_session else []
         )
+        aft_bs = {p.id: p.block_size for p in aft_periods}
+        scheduled_by_pair: dict[tuple[int, int], int] = {}
+        if aft_bs:
+            src_entries = db.scalars(
+                select(TimetableEntry).where(
+                    TimetableEntry.school_week_id == source_week_id,
+                    TimetableEntry.period_id.in_(list(aft_bs.keys())),
+                )
+            ).all()
+            for e in src_entries:
+                scheduled_by_pair[(e.class_id, e.subject_id)] = (
+                    scheduled_by_pair.get((e.class_id, e.subject_id), 0) + aft_bs.get(e.period_id, 2)
+                )
+
+        req_totals: dict[tuple[int, int], tuple[int, str, str | None]] = {}
+        for sr in src_reqs:
+            k = (sr.class_id, sr.subject_id)
+            prev_p, prev_kind, prev_note = req_totals.get(k, (0, sr.kind, sr.note))
+            req_totals[k] = (prev_p + sr.periods, prev_kind or sr.kind, prev_note or sr.note)
+
+        for (cid, sid), (tot_p, kind, note) in req_totals.items():
+            rem = max(0, tot_p - scheduled_by_pair.get((cid, sid), 0))
+            for _ in range(rem // 2):
+                db.add(
+                    AfternoonRequest(
+                        school_week_id=week_id,
+                        class_id=cid,
+                        subject_id=sid,
+                        periods=2,
+                        block_size=2,
+                        kind=kind,
+                        note=note,
+                    )
+                )
+                copied_count += 1
+            if rem % 2 == 1:
+                db.add(
+                    AfternoonRequest(
+                        school_week_id=week_id,
+                        class_id=cid,
+                        subject_id=sid,
+                        periods=1,
+                        block_size=1,
+                        kind=kind,
+                        note=note,
+                    )
+                )
+                copied_count += 1
 
     # Copy cấu hình +3,4 nếu có
     src_p34 = db.scalar(
@@ -659,7 +747,7 @@ def copy_afternoon_config_from_week(
             )
 
     db.commit()
-    return {"copied_requests": len(src_reqs)}
+    return {"copied_requests": copied_count}
 
 
 @router.delete("/school-weeks/{week_id}/afternoon-timetable")

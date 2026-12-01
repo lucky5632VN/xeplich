@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
 from app.models.academic import Assignment, SchoolClass, TeacherSubject
+from app.models.schedule_config import SchoolWeek
 from app.models.teacher import Teacher
 from app.models.timetable import TeacherUnavailability, TimetableEntry
 from app.models.user import User
@@ -130,6 +131,9 @@ def delete_teacher(
 class SubstituteTeacherRequest(BaseModel):
     substitute_teacher_id: int
     school_week_id: int | None = None
+    from_week_id: int | None = None
+    to_week_id: int | None = None
+    class_ids: list[int] | None = None
     deactivate_original: bool = True
 
 
@@ -140,7 +144,7 @@ def assign_substitute_teacher(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
-    """Chuyển phân công giảng dạy từ GV tạm nghỉ sang GV dạy thay (toàn năm hoặc theo tuần)."""
+    """Chuyển phân công giảng dạy từ GV tạm nghỉ sang GV dạy thay (toàn năm, 1 tuần, hoặc khoảng tuần)."""
     orig = db.get(Teacher, teacher_id)
     sub = db.get(Teacher, payload.substitute_teacher_id)
     if orig is None or sub is None:
@@ -148,13 +152,31 @@ def assign_substitute_teacher(
     if orig.id == sub.id:
         raise HTTPException(status_code=400, detail="Giáo viên dạy thay phải khác giáo viên hiện tại.")
 
+    target_class_set = set(payload.class_ids) if payload.class_ids else None
     updated_count = 0
-    if payload.school_week_id is None:
+
+    target_week_ids: list[int] = []
+    if payload.from_week_id is not None and payload.to_week_id is not None:
+        w_from = db.get(SchoolWeek, payload.from_week_id)
+        w_to = db.get(SchoolWeek, payload.to_week_id)
+        if w_from is None or w_to is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tuần học bắt đầu hoặc kết thúc.")
+        lo, hi = sorted([(w_from.academic_year, w_from.week_number), (w_to.academic_year, w_to.week_number)])
+        all_weeks = db.scalars(select(SchoolWeek).order_by(SchoolWeek.academic_year, SchoolWeek.week_number)).all()
+        target_week_ids = [
+            w.id for w in all_weeks if lo <= (w.academic_year, w.week_number) <= hi
+        ]
+    elif payload.school_week_id is not None:
+        target_week_ids = [payload.school_week_id]
+
+    if not target_week_ids:
         rows = db.scalars(select(Assignment).where(Assignment.teacher_id == teacher_id)).all()
         for a in rows:
+            if target_class_set is not None and a.class_id not in target_class_set:
+                continue
             a.teacher_id = sub.id
             updated_count += 1
-        subj_ids = {a.subject_id for a in rows}
+        subj_ids = {a.subject_id for a in rows if target_class_set is None or a.class_id in target_class_set}
         for sid in subj_ids:
             exists_ts = db.scalar(
                 select(TeacherSubject).where(
@@ -165,28 +187,43 @@ def assign_substitute_teacher(
             if not exists_ts:
                 db.add(TeacherSubject(teacher_id=sub.id, subject_id=sid))
     else:
-        week_rows = db.scalars(
-            select(SchoolWeekAssignment).where(
-                SchoolWeekAssignment.school_week_id == payload.school_week_id,
-                SchoolWeekAssignment.teacher_id == teacher_id,
-            )
-        ).all()
-        if week_rows:
-            for wa in week_rows:
-                wa.teacher_id = sub.id
-                updated_count += 1
-        else:
-            base_rows = db.scalars(select(Assignment).where(Assignment.teacher_id == teacher_id)).all()
-            for a in base_rows:
-                db.add(
-                    SchoolWeekAssignment(
-                        school_week_id=payload.school_week_id,
-                        class_id=a.class_id,
-                        subject_id=a.subject_id,
-                        teacher_id=sub.id,
-                    )
+        base_rows = db.scalars(select(Assignment).where(Assignment.teacher_id == teacher_id)).all()
+        for wid in target_week_ids:
+            week_rows = db.scalars(
+                select(SchoolWeekAssignment).where(
+                    SchoolWeekAssignment.school_week_id == wid,
+                    SchoolWeekAssignment.teacher_id == teacher_id,
                 )
-                updated_count += 1
+            ).all()
+            if week_rows:
+                for wa in week_rows:
+                    if target_class_set is not None and wa.class_id not in target_class_set:
+                        continue
+                    wa.teacher_id = sub.id
+                    updated_count += 1
+            else:
+                for a in base_rows:
+                    if target_class_set is not None and a.class_id not in target_class_set:
+                        continue
+                    existing_wa = db.scalar(
+                        select(SchoolWeekAssignment).where(
+                            SchoolWeekAssignment.school_week_id == wid,
+                            SchoolWeekAssignment.class_id == a.class_id,
+                            SchoolWeekAssignment.subject_id == a.subject_id,
+                        )
+                    )
+                    if existing_wa:
+                        existing_wa.teacher_id = sub.id
+                    else:
+                        db.add(
+                            SchoolWeekAssignment(
+                                school_week_id=wid,
+                                class_id=a.class_id,
+                                subject_id=a.subject_id,
+                                teacher_id=sub.id,
+                            )
+                        )
+                    updated_count += 1
 
     if payload.deactivate_original:
         orig.is_active = False

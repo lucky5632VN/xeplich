@@ -7,6 +7,10 @@ class TeacherCreate(BaseModel):
     full_name: str = Field(..., min_length=1, max_length=150)
     max_periods_per_week: int = Field(..., ge=0)
     max_periods_per_day: int = Field(..., ge=0)
+    concurrent_role: str | None = Field(default=None, max_length=100)
+    reduction_periods: int = Field(default=0, ge=0, le=30)
+    avoid_first_period: bool = False
+    avoid_morning_last_and_afternoon_first: bool = False
     is_active: bool = True
 
 
@@ -15,6 +19,10 @@ class TeacherUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=150)
     max_periods_per_week: int | None = Field(default=None, ge=0)
     max_periods_per_day: int | None = Field(default=None, ge=0)
+    concurrent_role: str | None = Field(default=None, max_length=100)
+    reduction_periods: int | None = Field(default=None, ge=0, le=30)
+    avoid_first_period: bool | None = None
+    avoid_morning_last_and_afternoon_first: bool | None = None
     is_active: bool | None = None
 
 
@@ -26,6 +34,10 @@ class TeacherResponse(BaseModel):
     full_name: str
     max_periods_per_week: int
     max_periods_per_day: int
+    concurrent_role: str | None = None
+    reduction_periods: int = 0
+    avoid_first_period: bool = False
+    avoid_morning_last_and_afternoon_first: bool = False
     is_active: bool
 
 

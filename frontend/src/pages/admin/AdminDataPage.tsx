@@ -45,7 +45,10 @@ export function AdminDataPage() {
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
   const [subModalTeacher, setSubModalTeacher] = useState<Teacher | null>(null);
   const [subTeacherId, setSubTeacherId] = useState<number>(0);
-  const [subWeekId, setSubWeekId] = useState<number>(0); // 0 = toàn năm
+  const [subWeekId, setSubWeekId] = useState<number>(0); // 0 = toàn năm, -1 = khoảng tuần
+  const [subFromWeekId, setSubFromWeekId] = useState<number>(0);
+  const [subToWeekId, setSubToWeekId] = useState<number>(0);
+  const [subClassIds, setSubClassIds] = useState<number[]>([]);
 
   // Cài đặt giờ vào học tự động (Sáng +15p -> 45p/5p; Chiều 1h30p -> 15p -> 1h30p)
   const [morningStartTime, setMorningStartTime] = useState("06:45");
@@ -120,13 +123,22 @@ export function AdminDataPage() {
   const substituteTeacherMut = useMutation({
     mutationFn: () => {
       if (!subModalTeacher) return Promise.resolve({ updated_assignments: 0 });
+      const body: Record<string, unknown> = {
+        substitute_teacher_id: subTeacherId,
+        deactivate_original: subWeekId === 0,
+      };
+      if (subWeekId === -1) {
+        body.from_week_id = subFromWeekId;
+        body.to_week_id = subToWeekId;
+      } else if (subWeekId > 0) {
+        body.school_week_id = subWeekId;
+      }
+      if (subClassIds.length > 0) {
+        body.class_ids = subClassIds;
+      }
       return apiFetch<{ updated_assignments: number }>(`/teachers/${subModalTeacher.id}/substitute`, {
         method: "POST",
-        body: JSON.stringify({
-          substitute_teacher_id: subTeacherId,
-          school_week_id: subWeekId > 0 ? subWeekId : null,
-          deactivate_original: subWeekId === 0,
-        }),
+        body: JSON.stringify(body),
       });
     },
     onSuccess: (res) => {
@@ -432,7 +444,25 @@ export function AdminDataPage() {
                   <tr key={t.id} className="border-b border-slate-100">
                     <td className="p-3 font-medium">{t.code}</td>
                     <td className="p-3">{t.full_name}</td>
-                    <td className="p-3">{t.max_periods_per_week} / {t.max_periods_per_day}</td>
+                    <td className="p-3">
+                      {t.max_periods_per_week - (t.reduction_periods ?? 0)} / {t.max_periods_per_day}
+                      {(t.reduction_periods ?? 0) > 0 && (
+                        <span className="ml-1 text-[11px] text-amber-700">
+                          (gốc {t.max_periods_per_week}, giảm {t.reduction_periods}
+                          {t.concurrent_role ? ` · ${t.concurrent_role}` : ""})
+                        </span>
+                      )}
+                      {(t.avoid_first_period || t.avoid_morning_last_and_afternoon_first) && (
+                        <div className="text-[11px] text-indigo-600 mt-0.5">
+                          {[
+                            t.avoid_first_period ? "Tránh T1 sáng" : "",
+                            t.avoid_morning_last_and_afternoon_first ? "Tránh T5 sáng + T1,2 chiều" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3">
                       <span className={`px-2 py-0.5 rounded text-xs ${t.is_active ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>
                         {t.is_active ? "Đang dạy" : "Tạm nghỉ / Ngừng dạy"}
@@ -451,6 +481,9 @@ export function AdminDataPage() {
                           const firstOther = teachers.find((x) => x.id !== t.id && x.is_active);
                           setSubTeacherId(firstOther?.id ?? 0);
                           setSubWeekId(0);
+                          setSubFromWeekId(weeks[0]?.id ?? 0);
+                          setSubToWeekId(weeks[weeks.length - 1]?.id ?? weeks[0]?.id ?? 0);
+                          setSubClassIds([]);
                         }}
                         className="px-2 py-1 rounded border border-sky-300 bg-sky-50 text-sky-800 text-xs hover:bg-sky-100 cursor-pointer"
                         title="Chuyển phân công sang GV dạy thay khi nghỉ sinh/nghỉ phép"
@@ -1030,6 +1063,59 @@ export function AdminDataPage() {
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Chức vụ kiêm nhiệm</label>
+                  <input
+                    placeholder="VD: GVCN, Tổ trưởng CM..."
+                    value={editingTeacher.concurrent_role ?? ""}
+                    onChange={(e) =>
+                      setEditingTeacher({ ...editingTeacher, concurrent_role: e.target.value || null })
+                    }
+                    className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">
+                    Giảm trừ tiết/tuần (còn {Math.max(0, editingTeacher.max_periods_per_week - (editingTeacher.reduction_periods ?? 0))})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={editingTeacher.reduction_periods ?? 0}
+                    onChange={(e) =>
+                      setEditingTeacher({ ...editingTeacher, reduction_periods: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1.5 pt-1 border-t border-slate-100 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingTeacher.avoid_first_period)}
+                    onChange={(e) =>
+                      setEditingTeacher({ ...editingTeacher, avoid_first_period: e.target.checked })
+                    }
+                  />
+                  <span>Hạn chế xếp Tiết 1 sáng (GV nhà xa)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingTeacher.avoid_morning_last_and_afternoon_first)}
+                    onChange={(e) =>
+                      setEditingTeacher({
+                        ...editingTeacher,
+                        avoid_morning_last_and_afternoon_first: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Tránh xếp Tiết cuối sáng + Tiết 1,2 chiều cùng ngày</span>
+                </label>
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button onClick={() => setEditingTeacher(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
@@ -1095,6 +1181,7 @@ export function AdminDataPage() {
                   className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
                 >
                   <option value={0}>Toàn bộ phân công mặc định (+ chuyển trạng thái Tạm nghỉ)</option>
+                  <option value={-1}>Theo khoảng tuần (Nghỉ dài hạn / Thai sản)</option>
                   {weeks.map((w) => (
                     <option key={w.id} value={w.id}>
                       Chỉ Tuần {w.week_number}/{w.year} ({w.start_date})
@@ -1102,6 +1189,71 @@ export function AdminDataPage() {
                   ))}
                 </select>
               </div>
+              {subWeekId === -1 && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Từ tuần</label>
+                    <select
+                      value={subFromWeekId}
+                      onChange={(e) => setSubFromWeekId(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs"
+                    >
+                      {weeks.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          Tuần {w.week_number}/{w.year}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Đến tuần</label>
+                    <select
+                      value={subToWeekId}
+                      onChange={(e) => setSubToWeekId(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs"
+                    >
+                      {weeks.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          Tuần {w.week_number}/{w.year}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+              {(() => {
+                const origClasses = Array.from(
+                  new Set(assignments.filter((a) => a.teacher_id === subModalTeacher.id).map((a) => a.class_id))
+                );
+                if (origClasses.length === 0) return null;
+                return (
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">
+                      Chọn lớp dạy thay (để trống = tất cả {origClasses.length} lớp)
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto border border-slate-200 rounded-lg p-2">
+                      {origClasses.map((cid) => {
+                        const cls = classes.find((c) => c.id === cid);
+                        const checked = subClassIds.includes(cid);
+                        return (
+                          <label key={cid} className="inline-flex items-center gap-1 text-xs cursor-pointer px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSubClassIds((prev) =>
+                                  checked ? prev.filter((x) => x !== cid) : [...prev, cid]
+                                )
+                              }
+                            />
+                            <span>{cls?.name ?? cid}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button onClick={() => setSubModalTeacher(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
