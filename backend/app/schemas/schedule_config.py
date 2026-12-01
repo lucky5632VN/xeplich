@@ -74,7 +74,7 @@ class SchoolEventCreate(BaseModel):
     period_id: int
     scope: str = Field(..., pattern="^(school|class)$")
     class_id: int | None = None
-    title: str = Field(..., min_length=1, max_length=200)
+    title: str = Field(default="", max_length=200)
     is_blocking: bool = True
 
 

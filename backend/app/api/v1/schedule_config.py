@@ -1,3 +1,5 @@
+from datetime import time
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -188,8 +190,8 @@ def _to_minutes(hhmm: str) -> int:
     return hh * 60 + mm
 
 
-def _fmt_hhmm(total_min: int) -> str:
-    return f"{(total_min // 60) % 24:02d}:{total_min % 60:02d}"
+def _to_time(total_min: int) -> time:
+    return time(hour=(total_min // 60) % 24, minute=total_min % 60)
 
 
 @router.post("/periods/auto-times", response_model=list[PeriodResponse])
@@ -218,8 +220,8 @@ def auto_compute_period_times(
         ).scalars().all()
         for p in m_periods:
             st = m_base + (p.index_in_session - 1) * (45 + 5)
-            p.start_time = _fmt_hhmm(st)
-            p.end_time = _fmt_hhmm(st + 45)
+            p.start_time = _to_time(st)
+            p.end_time = _to_time(st + 45)
 
     if payload.afternoon_start and 2 in sessions:
         try:
@@ -238,8 +240,8 @@ def auto_compute_period_times(
             else:
                 st = a_base + (p.index_in_session - 1) * (90 + 15)
                 dur = 90
-            p.start_time = _fmt_hhmm(st)
-            p.end_time = _fmt_hhmm(st + dur)
+            p.start_time = _to_time(st)
+            p.end_time = _to_time(st + dur)
 
     db.commit()
     return list(

@@ -485,7 +485,7 @@ export function AdminAfternoonPage() {
             weekday: evWeekday,
             period_id: p.id,
             scope: "school",
-            title: evTitle.trim() || "Nghỉ toàn trường",
+            title: evTitle.trim(),
             is_blocking: true,
             block_auto: true,
           }),
@@ -956,13 +956,16 @@ export function AdminAfternoonPage() {
                         eventLookup.schoolMap.get(`${wd}-${p.id}`);
 
                       if (ev) {
+                        const hasTitle = Boolean(ev.title?.trim());
                         return (
                           <td
                             key={`${cls.id}-${wd}-${p.id}`}
-                            className="border border-slate-300 px-1.5 py-1 text-center bg-amber-50 text-amber-800 font-medium"
-                            title={ev.title}
+                            className={`border border-slate-300 px-1.5 py-1 text-center ${
+                              hasTitle ? "bg-amber-50 text-amber-800 font-medium" : "bg-white"
+                            }`}
+                            title={hasTitle ? ev.title : "Lịch nghỉ (không hiển thị tên, vẫn chặn xếp tiết)"}
                           >
-                            {ev.title}
+                            {hasTitle ? ev.title : ""}
                           </td>
                         );
                       }
@@ -1406,7 +1409,7 @@ export function AdminAfternoonPage() {
               <button
                 type="button"
                 onClick={() => createEventMut.mutate()}
-                disabled={createEventMut.isPending || !evTitle.trim()}
+                disabled={createEventMut.isPending}
                 className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-medium cursor-pointer"
               >
                 + Thêm lịch nghỉ
@@ -1431,7 +1434,11 @@ export function AdminAfternoonPage() {
                   return (
                     <div key={ev.id} className="px-3 py-2 flex items-center justify-between gap-2">
                       <div>
-                        <span className="font-semibold text-amber-900">{ev.title}</span>
+                        {ev.title?.trim() ? (
+                          <span className="font-semibold text-amber-900">{ev.title}</span>
+                        ) : (
+                          <span className="italic text-slate-400">(Để trống — vẫn chặn xếp tiết)</span>
+                        )}
                         <span className="ml-2 text-slate-500">
                           {formatWeekday(ev.weekday)} — {pLabel}
                         </span>
