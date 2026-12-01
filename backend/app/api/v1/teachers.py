@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from app.models.academic import Assignment, SchoolClass, TeacherSubject
 from app.models.teacher import Teacher
 from app.models.timetable import TeacherUnavailability, TimetableEntry
 from app.models.user import User
+from app.models.weekly_config import SchoolWeekAssignment
 from app.schemas.academic import TeacherCreate, TeacherResponse, TeacherUpdate
 
 router = APIRouter(prefix="/teachers", tags=["teachers"])
@@ -123,4 +125,72 @@ def delete_teacher(
             status_code=status.HTTP_409_CONFLICT,
             detail="Không thể xoá giáo viên vì còn dữ liệu tham chiếu trong hệ thống.",
         )
+
+
+class SubstituteTeacherRequest(BaseModel):
+    substitute_teacher_id: int
+    school_week_id: int | None = None
+    deactivate_original: bool = True
+
+
+@router.post("/{teacher_id}/substitute")
+def assign_substitute_teacher(
+    teacher_id: int,
+    payload: SubstituteTeacherRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Chuyển phân công giảng dạy từ GV tạm nghỉ sang GV dạy thay (toàn năm hoặc theo tuần)."""
+    orig = db.get(Teacher, teacher_id)
+    sub = db.get(Teacher, payload.substitute_teacher_id)
+    if orig is None or sub is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy giáo viên gốc hoặc giáo viên dạy thay.")
+    if orig.id == sub.id:
+        raise HTTPException(status_code=400, detail="Giáo viên dạy thay phải khác giáo viên hiện tại.")
+
+    updated_count = 0
+    if payload.school_week_id is None:
+        rows = db.scalars(select(Assignment).where(Assignment.teacher_id == teacher_id)).all()
+        for a in rows:
+            a.teacher_id = sub.id
+            updated_count += 1
+        subj_ids = {a.subject_id for a in rows}
+        for sid in subj_ids:
+            exists_ts = db.scalar(
+                select(TeacherSubject).where(
+                    TeacherSubject.teacher_id == sub.id,
+                    TeacherSubject.subject_id == sid,
+                )
+            )
+            if not exists_ts:
+                db.add(TeacherSubject(teacher_id=sub.id, subject_id=sid))
+    else:
+        week_rows = db.scalars(
+            select(SchoolWeekAssignment).where(
+                SchoolWeekAssignment.school_week_id == payload.school_week_id,
+                SchoolWeekAssignment.teacher_id == teacher_id,
+            )
+        ).all()
+        if week_rows:
+            for wa in week_rows:
+                wa.teacher_id = sub.id
+                updated_count += 1
+        else:
+            base_rows = db.scalars(select(Assignment).where(Assignment.teacher_id == teacher_id)).all()
+            for a in base_rows:
+                db.add(
+                    SchoolWeekAssignment(
+                        school_week_id=payload.school_week_id,
+                        class_id=a.class_id,
+                        subject_id=a.subject_id,
+                        teacher_id=sub.id,
+                    )
+                )
+                updated_count += 1
+
+    if payload.deactivate_original:
+        orig.is_active = False
+
+    db.commit()
+    return {"updated_assignments": updated_count}
 

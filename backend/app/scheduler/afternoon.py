@@ -128,7 +128,9 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
         if data.allow_p34_class_ids is None:
             return True
         if period_index >= 2:
-            return req_item.kind == "makeup" and req_item.class_id in data.allow_p34_class_ids
+            return req_item.class_id in data.allow_p34_class_ids and (
+                req_item.kind == "makeup" or req_item.class_id in data.allow_p34_class_ids
+            )
         return True
 
     for req in data.requests:

@@ -688,3 +688,65 @@ def clear_afternoon_unlocked_timetable(
     db.commit()
     return {"deleted_count": len(rows)}
 
+
+class BulkFullWeekRequest(BaseModel):
+    class_id: int
+    mode: str = Field(default="extra", pattern="^(normal|makeup|extra|review)$")
+    days_count: int = Field(default=6, ge=1, le=6)
+    subject_ids: list[int]
+    include_p34: bool = False
+
+
+@router.post("/school-weeks/{week_id}/afternoon-requests/bulk-full-week")
+def bulk_create_full_week_afternoon_requests(
+    week_id: int,
+    payload: BulkFullWeekRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Tạo nhanh danh sách yêu cầu buổi chiều full tuần (học thêm hoặc học bù) cho một lớp."""
+    ensure_week_exists(db, week_id)
+    if not payload.subject_ids:
+        raise HTTPException(status_code=400, detail="Cần chọn ít nhất 1 môn học.")
+
+    slots_needed = payload.days_count * (2 if payload.include_p34 else 1)
+    created = 0
+    for idx in range(slots_needed):
+        sid = payload.subject_ids[idx % len(payload.subject_ids)]
+        db.add(
+            AfternoonRequest(
+                school_week_id=week_id,
+                class_id=payload.class_id,
+                subject_id=sid,
+                periods=2,
+                block_size=2,
+                kind=payload.mode,
+                note="Full tuần (+3,4)" if payload.include_p34 else "Full tuần",
+            )
+        )
+        created += 1
+
+    if payload.include_p34:
+        rule = db.scalar(
+            select(SchoolWeekRule).where(
+                SchoolWeekRule.school_week_id == week_id,
+                SchoolWeekRule.rule_key == "afternoon_allow_p34_class_ids",
+            )
+        )
+        cur_ids = set(int(x) for x in (rule.value or [])) if rule and isinstance(rule.value, list) else set()
+        cur_ids.add(payload.class_id)
+        if rule:
+            rule.value = sorted(cur_ids)
+        else:
+            db.add(
+                SchoolWeekRule(
+                    school_week_id=week_id,
+                    rule_key="afternoon_allow_p34_class_ids",
+                    value=sorted(cur_ids),
+                    scope_type="school",
+                )
+            )
+
+    db.commit()
+    return {"created_requests": created}
+

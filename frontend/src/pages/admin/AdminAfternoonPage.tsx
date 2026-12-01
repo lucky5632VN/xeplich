@@ -84,6 +84,14 @@ export function AdminAfternoonPage() {
   const [reqKind, setReqKind] = useState<"normal" | "makeup" | "extra" | "review">("normal");
   const [reqNote, setReqNote] = useState<string>("");
 
+  // Modal xếp nhanh Full tuần (Học thêm / Học bù) cho 1 lớp
+  const [showFullWeekModal, setShowFullWeekModal] = useState(false);
+  const [fwClassId, setFwClassId] = useState<number>(0);
+  const [fwMode, setFwMode] = useState<"extra" | "makeup">("extra");
+  const [fwDays, setFwDays] = useState<number>(6);
+  const [fwIncludeP34, setFwIncludeP34] = useState<boolean>(false);
+  const [fwSubjectIds, setFwSubjectIds] = useState<number[]>([]);
+
   const { data: weeks = [] } = useQuery({ queryKey: ["weeks"], queryFn: () => apiFetch<SchoolWeek[]>("/school-weeks") });
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
   const { data: teachers = [] } = useQuery({ queryKey: ["teachers"], queryFn: () => apiFetch<Teacher[]>("/teachers") });
@@ -342,6 +350,48 @@ export function AdminAfternoonPage() {
       apiFetch(`/school-weeks/${weekId}/afternoon-requests/${reqId}`, { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["afternoon-requests", weekId] }),
   });
+
+  const bulkFullWeekMut = useMutation({
+    mutationFn: () => {
+      const targetCls = fwClassId || sortedClasses[0]?.id;
+      return apiFetch<{ created_requests: number }>(
+        `/school-weeks/${weekId}/afternoon-requests/bulk-full-week`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            class_id: targetCls,
+            mode: fwMode,
+            days_count: fwDays,
+            subject_ids: fwSubjectIds,
+            include_p34: fwIncludeP34,
+          }),
+        },
+      );
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["afternoon-requests", weekId] });
+      qc.invalidateQueries({ queryKey: ["week-rules", weekId] });
+      setShowFullWeekModal(false);
+      setBanner({
+        type: "ok",
+        text: `Đã tạo nhanh ${res.created_requests} yêu cầu buổi chiều full tuần. Bấm "Xếp tự động buổi chiều" để sắp xếp lên lưới.`,
+      });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không tạo được lịch full tuần." });
+    },
+  });
+
+  const openFullWeekModal = () => {
+    const firstClsId = reqClassId || sortedClasses[0]?.id || 0;
+    setFwClassId(firstClsId);
+    const assignedSubjs = assignments
+      .filter((a) => a.class_id === firstClsId)
+      .map((a) => a.subject_id)
+      .slice(0, 6);
+    setFwSubjectIds(assignedSubjs.length > 0 ? assignedSubjs : subjects.slice(0, 4).map((s) => s.id));
+    setShowFullWeekModal(true);
+  };
 
   const saveEntryMut = useMutation({
     mutationFn: async () => {
@@ -1007,9 +1057,19 @@ export function AdminAfternoonPage() {
       {/* Danh sách yêu cầu buổi chiều & thêm nhanh */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-900">
-            Danh sách Yêu cầu buổi chiều ({requests.length} yêu cầu)
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold text-slate-900">
+              Danh sách Yêu cầu buổi chiều ({requests.length} yêu cầu)
+            </h2>
+            <button
+              type="button"
+              onClick={openFullWeekModal}
+              disabled={weekId === 0}
+              className="px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-300 text-violet-800 hover:bg-violet-100 text-xs font-semibold cursor-pointer"
+            >
+              + Xếp nhanh Full tuần (Học thêm / Bù)
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={reqClassId || sortedClasses[0]?.id || 0}
@@ -1440,6 +1500,116 @@ export function AdminAfternoonPage() {
                 className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer"
               >
                 {createWeekMut.isPending ? "Đang tạo..." : "Tạo tuần mới"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal xếp nhanh Full tuần (Học thêm / Học bù) cho 1 lớp */}
+      {showFullWeekModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Xếp nhanh Full tuần cho lớp</h3>
+              <button
+                onClick={() => setShowFullWeekModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Chọn lớp</label>
+                <select
+                  value={fwClassId}
+                  onChange={(e) => setFwClassId(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
+                  {sortedClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Loại lịch</label>
+                <select
+                  value={fwMode}
+                  onChange={(e) => setFwMode(e.target.value as "extra" | "makeup")}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
+                  <option value="extra">Full tuần Học thêm (Hỗ trợ CĐ)</option>
+                  <option value="makeup">Full tuần Học bù (kíp bù CT)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Số buổi trong tuần</label>
+                <select
+                  value={fwDays}
+                  onChange={(e) => setFwDays(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
+                  <option value={5}>5 buổi (Thứ 2 → Thứ 6)</option>
+                  <option value={6}>6 buổi (Thứ 2 → Thứ 7)</option>
+                </select>
+              </div>
+              <div className="flex items-end pb-1.5">
+                <label className="flex items-center gap-2 text-xs font-medium text-sky-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fwIncludeP34}
+                    onChange={(e) => setFwIncludeP34(e.target.checked)}
+                  />
+                  <span>Học cả Tiết 3,4 (2 kíp/ngày)</span>
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-600 mb-1.5">
+                Chọn các môn xoay vòng ({fwSubjectIds.length} môn đã chọn):
+              </label>
+              <div className="max-h-36 overflow-y-auto grid grid-cols-3 gap-1.5 p-2 border border-slate-200 rounded-lg text-xs">
+                {subjects.map((s) => {
+                  const checked = fwSubjectIds.includes(s.id);
+                  return (
+                    <label key={s.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setFwSubjectIds((prev) =>
+                            checked ? prev.filter((id) => id !== s.id) : [...prev, s.id],
+                          )
+                        }
+                      />
+                      <span className="truncate">{s.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowFullWeekModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="button"
+                onClick={() => bulkFullWeekMut.mutate()}
+                disabled={bulkFullWeekMut.isPending || fwSubjectIds.length === 0}
+                className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+              >
+                {bulkFullWeekMut.isPending
+                  ? "Đang tạo..."
+                  : `Tạo ${fwDays * (fwIncludeP34 ? 2 : 1)} yêu cầu`}
               </button>
             </div>
           </div>

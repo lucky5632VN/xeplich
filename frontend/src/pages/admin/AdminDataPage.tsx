@@ -32,9 +32,24 @@ export function AdminDataPage() {
 
   const [tForm, setTForm] = useState({ code: "", full_name: "", max_periods_per_week: 20, max_periods_per_day: 5 });
   const [sForm, setSForm] = useState({ code: "", name: "", is_heavy: false });
-  const [cForm, setCForm] = useState({ name: "", grade: "6" });
+  const [cForm, setCForm] = useState({ name: "", grade: "10", homeroom_teacher_id: 0 });
   const [aForm, setAForm] = useState({ class_id: 0, subject_id: 0, teacher_id: 0 });
   const [rForm, setRForm] = useState({ name: "", capacity: 40, room_type: "normal" });
+
+  // Sửa GV / Chuyển dạy thay khi GV nghỉ dài hạn
+  const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
+  const [subModalTeacher, setSubModalTeacher] = useState<Teacher | null>(null);
+  const [subTeacherId, setSubTeacherId] = useState<number>(0);
+  const [subWeekId, setSubWeekId] = useState<number>(0); // 0 = toàn năm
+
+  // Sửa Lớp học
+  const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
+
+  // Lọc & Sửa Phân công
+  const [assignFilterClassId, setAssignFilterClassId] = useState<number>(0);
+  const [assignFilterTeacherId, setAssignFilterTeacherId] = useState<number>(0);
+  const [editingAssign, setEditingAssign] = useState<Assignment | null>(null);
+  const [editAssignTeacherId, setEditAssignTeacherId] = useState<number>(0);
 
   const notify = (type: "ok" | "err", text: string) => setMsg({ type, text });
   const handleErr = (err: unknown) => {
@@ -70,6 +85,47 @@ export function AdminDataPage() {
     onError: handleErr,
   });
 
+  const updateTeacher = useMutation({
+    mutationFn: (t: Teacher) =>
+      apiFetch(`/teachers/${t.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          code: t.code,
+          full_name: t.full_name,
+          max_periods_per_week: t.max_periods_per_week,
+          max_periods_per_day: t.max_periods_per_day,
+        }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["teachers"] });
+      setEditingTeacher(null);
+      notify("ok", "Đã cập nhật thông tin giáo viên.");
+    },
+    onError: handleErr,
+  });
+
+  const substituteTeacherMut = useMutation({
+    mutationFn: () => {
+      if (!subModalTeacher) return Promise.resolve({ updated_assignments: 0 });
+      return apiFetch<{ updated_assignments: number }>(`/teachers/${subModalTeacher.id}/substitute`, {
+        method: "POST",
+        body: JSON.stringify({
+          substitute_teacher_id: subTeacherId,
+          school_week_id: subWeekId > 0 ? subWeekId : null,
+          deactivate_original: subWeekId === 0,
+        }),
+      });
+    },
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["teachers"] });
+      void qc.invalidateQueries({ queryKey: ["assignments"] });
+      setSubModalTeacher(null);
+      const cnt = (res as { updated_assignments?: number } | undefined)?.updated_assignments ?? 0;
+      notify("ok", `Đã chuyển ${cnt} phân công sang giáo viên dạy thay.`);
+    },
+    onError: handleErr,
+  });
+
   const createSubject = useMutation({
     mutationFn: () => apiFetch("/subjects", { method: "POST", body: JSON.stringify(sForm) }),
     onSuccess: () => {
@@ -81,11 +137,46 @@ export function AdminDataPage() {
   });
 
   const createClass = useMutation({
-    mutationFn: () => apiFetch("/classes", { method: "POST", body: JSON.stringify(cForm) }),
+    mutationFn: () =>
+      apiFetch("/classes", {
+        method: "POST",
+        body: JSON.stringify({
+          name: cForm.name,
+          grade: cForm.grade,
+          homeroom_teacher_id: cForm.homeroom_teacher_id > 0 ? cForm.homeroom_teacher_id : null,
+        }),
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["classes"] });
-      setCForm({ name: "", grade: "6" });
+      setCForm({ name: "", grade: "10", homeroom_teacher_id: 0 });
       notify("ok", "Đã thêm lớp học.");
+    },
+    onError: handleErr,
+  });
+
+  const updateClass = useMutation({
+    mutationFn: (c: SchoolClass) =>
+      apiFetch(`/classes/${c.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: c.name,
+          grade: c.grade,
+          homeroom_teacher_id: c.homeroom_teacher_id || null,
+        }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["classes"] });
+      setEditingClass(null);
+      notify("ok", "Đã cập nhật lớp học & GVCN.");
+    },
+    onError: handleErr,
+  });
+
+  const deleteClass = useMutation({
+    mutationFn: (id: number) => apiFetch(`/classes/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["classes"] });
+      notify("ok", "Đã xoá lớp học.");
     },
     onError: handleErr,
   });
@@ -95,6 +186,31 @@ export function AdminDataPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["assignments"] });
       notify("ok", "Đã thêm phân công.");
+    },
+    onError: handleErr,
+  });
+
+  const updateAssignment = useMutation({
+    mutationFn: () => {
+      if (!editingAssign) return Promise.resolve();
+      return apiFetch(`/assignments/${editingAssign.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ teacher_id: editAssignTeacherId }),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assignments"] });
+      setEditingAssign(null);
+      notify("ok", "Đã đổi giáo viên phân công.");
+    },
+    onError: handleErr,
+  });
+
+  const deleteAssignment = useMutation({
+    mutationFn: (id: number) => apiFetch(`/assignments/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assignments"] });
+      notify("ok", "Đã xoá phân công.");
     },
     onError: handleErr,
   });
@@ -218,20 +334,38 @@ export function AdminDataPage() {
                     <td className="p-3">{t.full_name}</td>
                     <td className="p-3">{t.max_periods_per_week} / {t.max_periods_per_day}</td>
                     <td className="p-3">
-                      <span className={`px-2 py-0.5 rounded text-xs ${t.is_active ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}`}>
-                        {t.is_active ? "Đang dạy" : "Ngừng hoạt động"}
+                      <span className={`px-2 py-0.5 rounded text-xs ${t.is_active ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>
+                        {t.is_active ? "Đang dạy" : "Tạm nghỉ / Ngừng dạy"}
                       </span>
                     </td>
-                    <td className="p-3 text-right space-x-2">
+                    <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        onClick={() => setEditingTeacher({ ...t })}
+                        className="px-2 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSubModalTeacher(t);
+                          const firstOther = teachers.find((x) => x.id !== t.id && x.is_active);
+                          setSubTeacherId(firstOther?.id ?? 0);
+                          setSubWeekId(0);
+                        }}
+                        className="px-2 py-1 rounded border border-sky-300 bg-sky-50 text-sky-800 text-xs hover:bg-sky-100 cursor-pointer"
+                        title="Chuyển phân công sang GV dạy thay khi nghỉ sinh/nghỉ phép"
+                      >
+                        Dạy thay
+                      </button>
                       <button
                         onClick={() => toggleTeacher.mutate(t)}
-                        className="px-2.5 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
+                        className="px-2 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
                       >
-                        {t.is_active ? "Ngừng hoạt động" : "Kích hoạt lại"}
+                        {t.is_active ? "Tạm nghỉ" : "Đi dạy lại"}
                       </button>
                       <button
                         onClick={() => deleteTeacher.mutate(t.id)}
-                        className="px-2.5 py-1 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 cursor-pointer"
+                        className="px-2 py-1 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 cursor-pointer"
                       >
                         Xoá
                       </button>
@@ -284,9 +418,19 @@ export function AdminDataPage() {
 
       {tab === "classes" && (
         <div className="space-y-4">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-3">
-            <input placeholder="Tên lớp (VD: 6A1)" value={cForm.name} onChange={(e) => setCForm({ ...cForm, name: e.target.value })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-            <input placeholder="Khối (VD: 6)" value={cForm.grade} onChange={(e) => setCForm({ ...cForm, grade: e.target.value })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          <div className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3">
+            <input placeholder="Tên lớp (VD: 10A1)" value={cForm.name} onChange={(e) => setCForm({ ...cForm, name: e.target.value })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+            <input placeholder="Khối (VD: 10)" value={cForm.grade} onChange={(e) => setCForm({ ...cForm, grade: e.target.value })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+            <select
+              value={cForm.homeroom_teacher_id}
+              onChange={(e) => setCForm({ ...cForm, homeroom_teacher_id: Number(e.target.value) })}
+              className="border border-slate-300 rounded-lg px-3 py-2 text-sm"
+            >
+              <option value={0}>-- Chọn GVCN (tuỳ chọn) --</option>
+              {teachers.map((t) => (
+                <option key={t.id} value={t.id}>{t.code} ({t.full_name})</option>
+              ))}
+            </select>
             <button onClick={() => createClass.mutate()} className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">
               Thêm lớp học
             </button>
@@ -294,7 +438,12 @@ export function AdminDataPage() {
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200">
-                <tr><th className="p-3">Tên lớp</th><th className="p-3">Khối</th><th className="p-3">GVCN</th></tr>
+                <tr>
+                  <th className="p-3">Tên lớp</th>
+                  <th className="p-3">Khối</th>
+                  <th className="p-3">GVCN</th>
+                  <th className="p-3 text-right">Thao tác</th>
+                </tr>
               </thead>
               <tbody>
                 {classes.map((c) => (
@@ -302,6 +451,20 @@ export function AdminDataPage() {
                     <td className="p-3 font-medium">{c.name}</td>
                     <td className="p-3">{c.grade}</td>
                     <td className="p-3">{c.homeroom_teacher_id ? teacherMap[c.homeroom_teacher_id]?.full_name : "-"}</td>
+                    <td className="p-3 text-right space-x-2">
+                      <button
+                        onClick={() => setEditingClass({ ...c })}
+                        className="px-2.5 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        onClick={() => deleteClass.mutate(c.id)}
+                        className="px-2.5 py-1 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 cursor-pointer"
+                      >
+                        Xoá
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -329,19 +492,62 @@ export function AdminDataPage() {
               Lưu phân công
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-slate-600 font-medium">Lọc nhanh:</span>
+            <select
+              value={assignFilterClassId}
+              onChange={(e) => setAssignFilterClassId(Number(e.target.value))}
+              className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+            >
+              <option value={0}>Tất cả lớp</option>
+              {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <select
+              value={assignFilterTeacherId}
+              onChange={(e) => setAssignFilterTeacherId(Number(e.target.value))}
+              className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+            >
+              <option value={0}>Tất cả giáo viên</option>
+              {teachers.map((t) => <option key={t.id} value={t.id}>{t.code}</option>)}
+            </select>
+          </div>
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200">
-                <tr><th className="p-3">Lớp</th><th className="p-3">Môn học</th><th className="p-3">Giáo viên</th></tr>
+                <tr>
+                  <th className="p-3">Lớp</th>
+                  <th className="p-3">Môn học</th>
+                  <th className="p-3">Giáo viên</th>
+                  <th className="p-3 text-right">Thao tác</th>
+                </tr>
               </thead>
               <tbody>
-                {assignments.map((a) => (
-                  <tr key={a.id} className="border-b border-slate-100">
-                    <td className="p-3">{classMap[a.class_id]?.name}</td>
-                    <td className="p-3">{subjectMap[a.subject_id]?.name}</td>
-                    <td className="p-3">{teacherMap[a.teacher_id]?.full_name}</td>
-                  </tr>
-                ))}
+                {assignments
+                  .filter((a) => (!assignFilterClassId || a.class_id === assignFilterClassId) && (!assignFilterTeacherId || a.teacher_id === assignFilterTeacherId))
+                  .map((a) => (
+                    <tr key={a.id} className="border-b border-slate-100">
+                      <td className="p-3 font-medium">{classMap[a.class_id]?.name}</td>
+                      <td className="p-3">{subjectMap[a.subject_id]?.name}</td>
+                      <td className="p-3">{teacherMap[a.teacher_id]?.full_name}</td>
+                      <td className="p-3 text-right space-x-2">
+                        <button
+                          onClick={() => {
+                            setEditingAssign(a);
+                            setEditAssignTeacherId(a.teacher_id);
+                          }}
+                          className="px-2.5 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
+                        >
+                          Đổi GV
+                        </button>
+                        <button
+                          onClick={() => deleteAssignment.mutate(a.id)}
+                          className="px-2.5 py-1 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 cursor-pointer"
+                        >
+                          Xoá
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
@@ -435,6 +641,214 @@ export function AdminDataPage() {
               value={settings.max_consecutive_periods}
               onChange={(e) => updateSetting.mutate({ max_consecutive_periods: Number(e.target.value) })}
             />
+          </div>
+        </div>
+      )}
+
+      {editingTeacher && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="font-bold text-slate-900">Sửa thông tin Giáo viên</h3>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Mã GV</label>
+                <input
+                  value={editingTeacher.code}
+                  onChange={(e) => setEditingTeacher({ ...editingTeacher, code: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Họ tên</label>
+                <input
+                  value={editingTeacher.full_name}
+                  onChange={(e) => setEditingTeacher({ ...editingTeacher, full_name: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Định mức tuần</label>
+                  <input
+                    type="number"
+                    value={editingTeacher.max_periods_per_week}
+                    onChange={(e) =>
+                      setEditingTeacher({ ...editingTeacher, max_periods_per_week: Number(e.target.value) })
+                    }
+                    className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Tối đa tiết/ngày</label>
+                  <input
+                    type="number"
+                    value={editingTeacher.max_periods_per_day}
+                    onChange={(e) =>
+                      setEditingTeacher({ ...editingTeacher, max_periods_per_day: Number(e.target.value) })
+                    }
+                    className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button onClick={() => setEditingTeacher(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                Huỷ
+              </button>
+              <button
+                onClick={() => updateTeacher.mutate(editingTeacher)}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium cursor-pointer"
+              >
+                Lưu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subModalTeacher && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="font-bold text-slate-900">
+              Chuyển phân công dạy thay cho {subModalTeacher.code}
+            </h3>
+            <p className="text-xs text-slate-600">
+              Dùng khi giáo viên nghỉ sinh, nghỉ ốm hoặc công tác dài hạn. Toàn bộ lớp đang phân công cho GV này sẽ chuyển sang GV dạy thay.
+            </p>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Giáo viên dạy thay</label>
+                <select
+                  value={subTeacherId}
+                  onChange={(e) => setSubTeacherId(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
+                  {teachers
+                    .filter((x) => x.id !== subModalTeacher.id && x.is_active)
+                    .map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.code} ({x.full_name})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Phạm vi áp dụng</label>
+                <select
+                  value={subWeekId}
+                  onChange={(e) => setSubWeekId(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
+                  <option value={0}>Toàn bộ phân công mặc định (+ chuyển trạng thái Tạm nghỉ)</option>
+                  {weeks.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      Chỉ Tuần {w.week_number}/{w.year} ({w.start_date})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button onClick={() => setSubModalTeacher(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                Huỷ
+              </button>
+              <button
+                onClick={() => substituteTeacherMut.mutate()}
+                disabled={!subTeacherId || substituteTeacherMut.isPending}
+                className="px-4 py-1.5 rounded-lg bg-sky-600 text-white text-sm font-medium cursor-pointer"
+              >
+                Xác nhận chuyển
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingClass && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="font-bold text-slate-900">Sửa thông tin Lớp học</h3>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Tên lớp</label>
+                <input
+                  value={editingClass.name}
+                  onChange={(e) => setEditingClass({ ...editingClass, name: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Khối</label>
+                <input
+                  value={editingClass.grade ?? ""}
+                  onChange={(e) => setEditingClass({ ...editingClass, grade: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Giáo viên chủ nhiệm (GVCN)</label>
+                <select
+                  value={editingClass.homeroom_teacher_id ?? 0}
+                  onChange={(e) =>
+                    setEditingClass({
+                      ...editingClass,
+                      homeroom_teacher_id: Number(e.target.value) || null,
+                    })
+                  }
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
+                  <option value={0}>-- Chưa phân công GVCN --</option>
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.code} ({t.full_name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button onClick={() => setEditingClass(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                Huỷ
+              </button>
+              <button
+                onClick={() => updateClass.mutate(editingClass)}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium cursor-pointer"
+              >
+                Lưu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingAssign && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="font-bold text-slate-900">
+              Đổi GV phụ trách: {classMap[editingAssign.class_id]?.name} — {subjectMap[editingAssign.subject_id]?.name}
+            </h3>
+            <select
+              value={editAssignTeacherId}
+              onChange={(e) => setEditAssignTeacherId(Number(e.target.value))}
+              className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm"
+            >
+              {teachers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.code} ({t.full_name})
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button onClick={() => setEditingAssign(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                Huỷ
+              </button>
+              <button
+                onClick={() => updateAssignment.mutate()}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium cursor-pointer"
+              >
+                Lưu thay đổi
+              </button>
+            </div>
           </div>
         </div>
       )}
