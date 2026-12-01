@@ -50,7 +50,11 @@ export function AdminDataPage() {
   // Sửa Lớp học
   const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
 
-  // Lọc & Sửa Phân công
+  // Lọc & Sửa Phân công + Phân công nhanh theo GV (tích chọn nhiều lớp)
+  const [assignViewMode, setAssignViewMode] = useState<"by_teacher" | "list">("by_teacher");
+  const [bulkTeacherId, setBulkTeacherId] = useState<number>(0);
+  const [bulkSubjectId, setBulkSubjectId] = useState<number>(0);
+  const [bulkClassIds, setBulkClassIds] = useState<number[]>([]);
   const [assignFilterClassId, setAssignFilterClassId] = useState<number>(0);
   const [assignFilterTeacherId, setAssignFilterTeacherId] = useState<number>(0);
   const [editingAssign, setEditingAssign] = useState<Assignment | null>(null);
@@ -219,6 +223,47 @@ export function AdminDataPage() {
     },
     onError: handleErr,
   });
+
+  const bulkAssignByTeacherMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ assigned_count: number; removed_count: number }>("/assignments/by-teacher", {
+        method: "PUT",
+        body: JSON.stringify({
+          teacher_id: bulkTeacherId || teachers[0]?.id,
+          subject_id: bulkSubjectId || subjects[0]?.id,
+          class_ids: bulkClassIds,
+        }),
+      }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["assignments"] });
+      void qc.invalidateQueries({ queryKey: ["teacher-subjects"] });
+      notify("ok", `Đã lưu phân công: ${res.assigned_count} lớp được gán (gỡ ${res.removed_count} lớp).`);
+    },
+    onError: handleErr,
+  });
+
+  const syncBulkSelection = (tId: number, sId: number) => {
+    const matched = assignments
+      .filter((a) => a.teacher_id === tId && a.subject_id === sId)
+      .map((a) => a.class_id);
+    setBulkClassIds(matched);
+  };
+
+  const handleBulkTeacherChange = (newTId: number) => {
+    setBulkTeacherId(newTId);
+    // Tự gợi ý môn chính mà GV đang dạy
+    const tsRow = teacherSubjects.find((ts) => ts.teacher_id === newTId);
+    const asnRow = assignments.find((a) => a.teacher_id === newTId);
+    const nextSubId = tsRow?.subject_id ?? asnRow?.subject_id ?? (bulkSubjectId || subjects[0]?.id || 0);
+    setBulkSubjectId(nextSubId);
+    syncBulkSelection(newTId, nextSubId);
+  };
+
+  const handleBulkSubjectChange = (newSId: number) => {
+    setBulkSubjectId(newSId);
+    const effTId = bulkTeacherId || teachers[0]?.id || 0;
+    syncBulkSelection(effTId, newSId);
+  };
 
   const createRoom = useMutation({
     mutationFn: () => apiFetch("/rooms", { method: "POST", body: JSON.stringify(rForm) }),
@@ -510,86 +555,275 @@ export function AdminDataPage() {
 
       {tab === "assignments" && (
         <div className="space-y-4">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3">
-            <select value={aForm.class_id} onChange={(e) => setAForm({ ...aForm, class_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
-              <option value={0}>-- Chọn lớp --</option>
-              {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-            <select value={aForm.subject_id} onChange={(e) => setAForm({ ...aForm, subject_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
-              <option value={0}>-- Chọn môn --</option>
-              {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-            <select value={aForm.teacher_id} onChange={(e) => setAForm({ ...aForm, teacher_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
-              <option value={0}>-- Chọn giáo viên --</option>
-              {getTeachersForSubject(aForm.subject_id).map((t) => (
-                <option key={t.id} value={t.id}>
-                  {formatTeacherWithClasses(t, aForm.subject_id || undefined)}
-                </option>
-              ))}
-            </select>
-            <button onClick={() => createAssignment.mutate()} className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">
-              Lưu phân công
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAssignViewMode("by_teacher");
+                const t0 = bulkTeacherId || teachers[0]?.id || 0;
+                const s0 = bulkSubjectId || teacherSubjects.find((ts) => ts.teacher_id === t0)?.subject_id || subjects[0]?.id || 0;
+                if (!bulkTeacherId && t0) setBulkTeacherId(t0);
+                if (!bulkSubjectId && s0) setBulkSubjectId(s0);
+                if (t0 && s0 && bulkClassIds.length === 0) syncBulkSelection(t0, s0);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                assignViewMode === "by_teacher"
+                  ? "bg-blue-600 text-white"
+                  : "bg-white border border-slate-300 text-slate-700"
+              }`}
+            >
+              Phân công nhanh theo Giáo viên (Tích chọn lớp)
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssignViewMode("list")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                assignViewMode === "list"
+                  ? "bg-blue-600 text-white"
+                  : "bg-white border border-slate-300 text-slate-700"
+              }`}
+            >
+              Xem danh sách ({assignments.length} phân công)
             </button>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-slate-600 font-medium">Lọc nhanh:</span>
-            <select
-              value={assignFilterClassId}
-              onChange={(e) => setAssignFilterClassId(Number(e.target.value))}
-              className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
-            >
-              <option value={0}>Tất cả lớp</option>
-              {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-            <select
-              value={assignFilterTeacherId}
-              onChange={(e) => setAssignFilterTeacherId(Number(e.target.value))}
-              className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
-            >
-              <option value={0}>Tất cả giáo viên</option>
-              {teachers.map((t) => <option key={t.id} value={t.id}>{t.code}</option>)}
-            </select>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 border-b border-slate-200">
-                <tr>
-                  <th className="p-3">Lớp</th>
-                  <th className="p-3">Môn học</th>
-                  <th className="p-3">Giáo viên</th>
-                  <th className="p-3 text-right">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody>
-                {assignments
-                  .filter((a) => (!assignFilterClassId || a.class_id === assignFilterClassId) && (!assignFilterTeacherId || a.teacher_id === assignFilterTeacherId))
-                  .map((a) => (
-                    <tr key={a.id} className="border-b border-slate-100">
-                      <td className="p-3 font-medium">{classMap[a.class_id]?.name}</td>
-                      <td className="p-3">{subjectMap[a.subject_id]?.name}</td>
-                      <td className="p-3">{teacherMap[a.teacher_id]?.full_name}</td>
-                      <td className="p-3 text-right space-x-2">
-                        <button
-                          onClick={() => {
-                            setEditingAssign(a);
-                            setEditAssignTeacherId(a.teacher_id);
-                          }}
-                          className="px-2.5 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
-                        >
-                          Đổi GV
-                        </button>
-                        <button
-                          onClick={() => deleteAssignment.mutate(a.id)}
-                          className="px-2.5 py-1 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 cursor-pointer"
-                        >
-                          Xoá
-                        </button>
-                      </td>
-                    </tr>
+
+          {assignViewMode === "by_teacher" ? (
+            (() => {
+              const effTeacherId = bulkTeacherId || teachers[0]?.id || 0;
+              const effSubjectId =
+                bulkSubjectId ||
+                teacherSubjects.find((ts) => ts.teacher_id === effTeacherId)?.subject_id ||
+                subjects[0]?.id ||
+                0;
+              const teacherSubIds = new Set(
+                teacherSubjects.filter((ts) => ts.teacher_id === effTeacherId).map((ts) => ts.subject_id),
+              );
+              const sortedSubjsForTeacher = [...subjects].sort((a, b) => {
+                const aHas = teacherSubIds.has(a.id) ? 0 : 1;
+                const bHas = teacherSubIds.has(b.id) ? 0 : 1;
+                if (aHas !== bHas) return aHas - bHas;
+                return a.name.localeCompare(b.name);
+              });
+              const grades = ["12", "11", "10"];
+
+              return (
+                <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">1. Chọn Giáo viên</label>
+                      <select
+                        value={effTeacherId}
+                        onChange={(e) => handleBulkTeacherChange(Number(e.target.value))}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      >
+                        {teachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.code}
+                            {t.full_name !== t.code ? ` (${t.full_name})` : ""}
+                            {!t.is_active ? " [Tạm nghỉ]" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">2. Chọn Môn phụ trách</label>
+                      <select
+                        value={effSubjectId}
+                        onChange={(e) => handleBulkSubjectChange(Number(e.target.value))}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      >
+                        {sortedSubjsForTeacher.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                            {teacherSubIds.has(s.id) ? " ★ (Chuyên môn GV)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => syncBulkSelection(effTeacherId, effSubjectId)}
+                        className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                      >
+                        Tải lớp hiện tại
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => bulkAssignByTeacherMut.mutate()}
+                        disabled={bulkAssignByTeacherMut.isPending}
+                        className="flex-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-4 py-2 text-sm font-medium cursor-pointer"
+                      >
+                        {bulkAssignByTeacherMut.isPending
+                          ? "Đang lưu..."
+                          : `Lưu phân công (${bulkClassIds.length} lớp)`}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {grades.map((g) => {
+                      const gClasses = classes
+                        .filter((c) => (c.grade ?? c.name.slice(0, 2)) === g)
+                        .sort((a, b) => a.name.localeCompare(b.name));
+                      if (gClasses.length === 0) return null;
+                      return (
+                        <div key={g} className="border border-slate-200 rounded-lg p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-700">Khối {g} ({gClasses.length} lớp)</span>
+                            <div className="space-x-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBulkClassIds((prev) =>
+                                    Array.from(new Set([...prev, ...gClasses.map((c) => c.id)])),
+                                  )
+                                }
+                                className="text-blue-600 hover:underline cursor-pointer"
+                              >
+                                Chọn cả khối {g}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBulkClassIds((prev) =>
+                                    prev.filter((id) => !gClasses.some((c) => c.id === id)),
+                                  )
+                                }
+                                className="text-slate-500 hover:underline cursor-pointer"
+                              >
+                                Bỏ chọn khối {g}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 gap-2">
+                            {gClasses.map((c) => {
+                              const checked = bulkClassIds.includes(c.id);
+                              const curAsn = assignments.find(
+                                (a) => a.class_id === c.id && a.subject_id === effSubjectId,
+                              );
+                              const otherTeacher =
+                                curAsn && curAsn.teacher_id !== effTeacherId
+                                  ? teacherMap[curAsn.teacher_id]?.code
+                                  : null;
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setBulkClassIds((prev) =>
+                                      checked ? prev.filter((id) => id !== c.id) : [...prev, c.id],
+                                    )
+                                  }
+                                  className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                                    checked
+                                      ? "bg-blue-600 text-white border-blue-600"
+                                      : "bg-slate-50 text-slate-800 border-slate-200 hover:border-blue-400"
+                                  }`}
+                                >
+                                  <div className="text-xs font-bold">{c.name}</div>
+                                  <div
+                                    className={`text-[10px] truncate ${
+                                      checked ? "text-blue-100" : "text-slate-500"
+                                    }`}
+                                  >
+                                    {otherTeacher ? `Hiện: ${otherTeacher}` : checked ? "Đã chọn" : "Trống"}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <>
+              <div className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3">
+                <select value={aForm.class_id} onChange={(e) => setAForm({ ...aForm, class_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                  <option value={0}>-- Chọn lớp --</option>
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select value={aForm.subject_id} onChange={(e) => setAForm({ ...aForm, subject_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                  <option value={0}>-- Chọn môn --</option>
+                  {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <select value={aForm.teacher_id} onChange={(e) => setAForm({ ...aForm, teacher_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                  <option value={0}>-- Chọn giáo viên --</option>
+                  {getTeachersForSubject(aForm.subject_id).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {formatTeacherWithClasses(t, aForm.subject_id || undefined)}
+                    </option>
                   ))}
-              </tbody>
-            </table>
-          </div>
+                </select>
+                <button onClick={() => createAssignment.mutate()} className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">
+                  Lưu phân công
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-slate-600 font-medium">Lọc nhanh:</span>
+                <select
+                  value={assignFilterClassId}
+                  onChange={(e) => setAssignFilterClassId(Number(e.target.value))}
+                  className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                >
+                  <option value={0}>Tất cả lớp</option>
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select
+                  value={assignFilterTeacherId}
+                  onChange={(e) => setAssignFilterTeacherId(Number(e.target.value))}
+                  className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                >
+                  <option value={0}>Tất cả giáo viên</option>
+                  {teachers.map((t) => <option key={t.id} value={t.id}>{t.code}</option>)}
+                </select>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="p-3">Lớp</th>
+                      <th className="p-3">Môn học</th>
+                      <th className="p-3">Giáo viên</th>
+                      <th className="p-3 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {assignments
+                      .filter((a) => (!assignFilterClassId || a.class_id === assignFilterClassId) && (!assignFilterTeacherId || a.teacher_id === assignFilterTeacherId))
+                      .map((a) => (
+                        <tr key={a.id} className="border-b border-slate-100">
+                          <td className="p-3 font-medium">{classMap[a.class_id]?.name}</td>
+                          <td className="p-3">{subjectMap[a.subject_id]?.name}</td>
+                          <td className="p-3">{teacherMap[a.teacher_id]?.full_name}</td>
+                          <td className="p-3 text-right space-x-2">
+                            <button
+                              onClick={() => {
+                                setEditingAssign(a);
+                                setEditAssignTeacherId(a.teacher_id);
+                              }}
+                              className="px-2.5 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
+                            >
+                              Đổi GV
+                            </button>
+                            <button
+                              onClick={() => deleteAssignment.mutate(a.id)}
+                              className="px-2.5 py-1 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 cursor-pointer"
+                            >
+                              Xoá
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 

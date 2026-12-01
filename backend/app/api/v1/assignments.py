@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -73,6 +74,71 @@ def create_assignment(
     db.commit()
     db.refresh(assignment)
     return assignment
+
+
+class BulkAssignByTeacherRequest(BaseModel):
+    teacher_id: int
+    subject_id: int
+    class_ids: list[int]
+
+
+@router.put("/by-teacher")
+def bulk_assign_by_teacher(
+    payload: BulkAssignByTeacherRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Phân công hàng loạt nhiều lớp cho 1 (giáo viên, môn)."""
+    if db.get(Teacher, payload.teacher_id) is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy giáo viên.")
+    if db.get(Subject, payload.subject_id) is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy môn học.")
+
+    exists_ts = db.scalar(
+        select(TeacherSubject).where(
+            TeacherSubject.teacher_id == payload.teacher_id,
+            TeacherSubject.subject_id == payload.subject_id,
+        )
+    )
+    if not exists_ts:
+        db.add(TeacherSubject(teacher_id=payload.teacher_id, subject_id=payload.subject_id))
+        db.flush()
+
+    target_cids = set(payload.class_ids)
+    old_mine = db.scalars(
+        select(Assignment).where(
+            Assignment.teacher_id == payload.teacher_id,
+            Assignment.subject_id == payload.subject_id,
+        )
+    ).all()
+    removed = 0
+    for a in old_mine:
+        if a.class_id not in target_cids:
+            db.delete(a)
+            removed += 1
+
+    assigned = 0
+    for cid in sorted(target_cids):
+        existing = db.scalar(
+            select(Assignment).where(
+                Assignment.class_id == cid,
+                Assignment.subject_id == payload.subject_id,
+            )
+        )
+        if existing:
+            existing.teacher_id = payload.teacher_id
+        else:
+            db.add(
+                Assignment(
+                    class_id=cid,
+                    subject_id=payload.subject_id,
+                    teacher_id=payload.teacher_id,
+                )
+            )
+        assigned += 1
+
+    db.commit()
+    return {"assigned_count": assigned, "removed_count": removed}
 
 
 @router.patch("/{assignment_id}", response_model=AssignmentResponse)
