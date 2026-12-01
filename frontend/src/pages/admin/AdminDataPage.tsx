@@ -47,6 +47,10 @@ export function AdminDataPage() {
   const [subTeacherId, setSubTeacherId] = useState<number>(0);
   const [subWeekId, setSubWeekId] = useState<number>(0); // 0 = toàn năm
 
+  // Cài đặt giờ vào học tự động (Sáng +15p -> 45p/5p; Chiều 1h30p -> 15p -> 1h30p)
+  const [morningStartTime, setMorningStartTime] = useState("06:45");
+  const [afternoonStartTime, setAfternoonStartTime] = useState("13:30");
+
   // Sửa Lớp học
   const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
 
@@ -281,6 +285,22 @@ export function AdminDataPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["settings"] });
       notify("ok", "Đã lưu cấu hình hệ thống.");
+    },
+    onError: handleErr,
+  });
+
+  const applyAutoTimes = useMutation({
+    mutationFn: () =>
+      apiFetch<Period[]>("/periods/auto-times", {
+        method: "POST",
+        body: JSON.stringify({
+          morning_start: morningStartTime,
+          afternoon_start: afternoonStartTime,
+        }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["periods"] });
+      notify("ok", "Đã tự động tính và cập nhật khung giờ học Sáng & Chiều.");
     },
     onError: handleErr,
   });
@@ -828,30 +848,77 @@ export function AdminDataPage() {
       )}
 
       {tab === "schedule" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-white p-4 rounded-xl border border-slate-200">
-            <h2 className="font-semibold mb-2">Khung buổi & tiết học</h2>
-            {sessions.map((s) => (
-              <div key={s.id} className="mb-3">
-                <div className="font-medium text-blue-700">{s.name}</div>
-                <ul className="text-sm text-slate-600 pl-4 list-disc">
-                  {periods.filter((p) => p.session_id === s.id).map((p) => (
-                    <li key={p.id}>Tiết {p.index_in_session}: {p.start_time ?? "--"} - {p.end_time ?? "--"}</li>
-                  ))}
-                </ul>
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+            <h2 className="font-semibold text-slate-900">Tự động tính giờ học từ giờ vào lớp</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Giờ vào học Sáng (+15p đầu giờ, tiết 45p, ra chơi 5p)
+                </label>
+                <input
+                  type="time"
+                  value={morningStartTime}
+                  onChange={(e) => setMorningStartTime(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                />
               </div>
-            ))}
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Giờ vào học Chiều (Tiết 1,2: 1h30p · ra chơi 15p · Tiết 3,4: 1h30p)
+                </label>
+                <input
+                  type="time"
+                  value={afternoonStartTime}
+                  onChange={(e) => setAfternoonStartTime(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => applyAutoTimes.mutate()}
+                disabled={applyAutoTimes.isPending}
+                className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-4 py-2 text-sm font-medium cursor-pointer"
+              >
+                {applyAutoTimes.isPending ? "Đang tính..." : "Áp dụng giờ học"}
+              </button>
+            </div>
           </div>
-          <div className="bg-white p-4 rounded-xl border border-slate-200">
-            <h2 className="font-semibold mb-2">Danh sách tuần học</h2>
-            <ul className="space-y-2 text-sm">
-              {weeks.map((w) => (
-                <li key={w.id} className="p-2 rounded bg-slate-50 border border-slate-200 flex justify-between">
-                  <span className="font-medium">Tuần {w.week_number} / {w.year}</span>
-                  <span className="text-slate-500">{w.start_date} → {w.end_date}</span>
-                </li>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-white p-4 rounded-xl border border-slate-200">
+              <h2 className="font-semibold mb-2">Khung buổi &amp; tiết học</h2>
+              {sessions.map((s) => (
+                <div key={s.id} className="mb-3">
+                  <div className="font-medium text-blue-700">{s.name}</div>
+                  <ul className="text-sm text-slate-600 pl-4 list-disc">
+                    {periods.filter((p) => p.session_id === s.id).map((p) => (
+                      <li key={p.id}>
+                        {s.order_index === 2
+                          ? p.index_in_session === 1
+                            ? "Tiết 1,2"
+                            : p.index_in_session === 2
+                              ? "Tiết 3,4"
+                              : `Tiết ${p.index_in_session}`
+                          : `Tiết ${p.index_in_session}`}
+                        : <b>{p.start_time ?? "--"} - {p.end_time ?? "--"}</b>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
-            </ul>
+            </div>
+            <div className="bg-white p-4 rounded-xl border border-slate-200">
+              <h2 className="font-semibold mb-2">Danh sách tuần học</h2>
+              <ul className="space-y-2 text-sm">
+                {weeks.map((w) => (
+                  <li key={w.id} className="p-2 rounded bg-slate-50 border border-slate-200 flex justify-between">
+                    <span className="font-medium">Tuần {w.week_number} / {w.year}</span>
+                    <span className="text-slate-500">{w.start_date} → {w.end_date}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </div>
       )}

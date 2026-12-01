@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -173,6 +174,79 @@ def update_period(
     db.commit()
     db.refresh(period)
     return period
+
+
+class AutoPeriodTimesRequest(BaseModel):
+    morning_start: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    afternoon_start: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+
+
+def _to_minutes(hhmm: str) -> int:
+    hh, mm = map(int, hhmm.split(":"))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        raise ValueError("Giờ không hợp lệ")
+    return hh * 60 + mm
+
+
+def _fmt_hhmm(total_min: int) -> str:
+    return f"{(total_min // 60) % 24:02d}:{total_min % 60:02d}"
+
+
+@router.post("/periods/auto-times", response_model=list[PeriodResponse])
+def auto_compute_period_times(
+    payload: AutoPeriodTimesRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[Period]:
+    """Tự động tính giờ từng tiết từ giờ vào học:
+    - Sáng: +15p đầu giờ, mỗi tiết 45p, ra chơi 5p.
+    - Chiều: Tiết 1,2 dài 90p (1h30p), ra chơi 15p, Tiết 3,4 dài 90p (1h30p).
+    """
+    sessions = {
+        s.order_index: s
+        for s in db.execute(select(ScheduleSession)).scalars().all()
+    }
+    if payload.morning_start and 1 in sessions:
+        try:
+            m_base = _to_minutes(payload.morning_start) + 15
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Giờ vào học sáng không hợp lệ.") from exc
+        m_periods = db.execute(
+            select(Period)
+            .where(Period.session_id == sessions[1].id)
+            .order_by(Period.index_in_session.asc())
+        ).scalars().all()
+        for p in m_periods:
+            st = m_base + (p.index_in_session - 1) * (45 + 5)
+            p.start_time = _fmt_hhmm(st)
+            p.end_time = _fmt_hhmm(st + 45)
+
+    if payload.afternoon_start and 2 in sessions:
+        try:
+            a_base = _to_minutes(payload.afternoon_start)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Giờ vào học chiều không hợp lệ.") from exc
+        a_periods = db.execute(
+            select(Period)
+            .where(Period.session_id == sessions[2].id)
+            .order_by(Period.index_in_session.asc())
+        ).scalars().all()
+        for p in a_periods:
+            if p.index_in_session == 1:
+                st = a_base
+                dur = 90
+            else:
+                st = a_base + (p.index_in_session - 1) * (90 + 15)
+                dur = 90
+            p.start_time = _fmt_hhmm(st)
+            p.end_time = _fmt_hhmm(st + dur)
+
+    db.commit()
+    return list(
+        db.execute(select(Period).order_by(Period.session_id.asc(), Period.index_in_session.asc()))
+        .scalars()
+        .all()
+    )
 
 
 @router.delete("/periods/{period_id}", status_code=status.HTTP_204_NO_CONTENT)

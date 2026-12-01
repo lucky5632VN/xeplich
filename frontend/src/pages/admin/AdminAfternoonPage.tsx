@@ -908,7 +908,14 @@ export function AdminAfternoonPage() {
                       key={`${wd}-${p.id}`}
                       className="border border-slate-300 px-1 py-1 text-center font-semibold"
                     >
-                      {p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`}
+                      <div>
+                        {p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`}
+                      </div>
+                      {p.start_time && p.end_time && (
+                        <div className="text-[9px] font-normal text-slate-500">
+                          {p.start_time}-{p.end_time}
+                        </div>
+                      )}
                     </th>
                   )),
                 )}
