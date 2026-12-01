@@ -41,6 +41,7 @@ class AfternoonSolverInput:
     afternoon_weekdays: list[int] = field(default_factory=lambda: [2, 3, 4, 5, 6])
     blocked_slots: list[SolverBlockedSlot] = field(default_factory=list)
     school_events: list[SolverSchoolEvent] = field(default_factory=list)
+    allow_p34_class_ids: set[int] | None = None
     timeout_seconds: int = 30
 
 
@@ -118,7 +119,15 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
     by_teacher_day: dict[tuple[int, int], list[tuple[cp_model.IntVar, int]]] = defaultdict(list)
 
     unplaceable: list[int] = []
+    p34_vars: list[cp_model.IntVar] = []
     req_by_id = {r.id: r for r in data.requests}
+
+    def _slot_allowed(req_item: AfternoonRequestItem, period_index: int) -> bool:
+        if data.allow_p34_class_ids is None:
+            return True
+        if period_index >= 2:
+            return req_item.kind == "makeup" and req_item.class_id in data.allow_p34_class_ids
+        return True
 
     for req in data.requests:
         if req.class_id not in classes_map or req.subject_id not in subjects_map or req.teacher_id not in teachers_map:
@@ -130,7 +139,7 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
             if req.block_size == 2:
                 # Ưu tiên tiết có sẵn block_size == 2, hoặc ghép 2 tiết liên tiếp có block_size == 1
                 for p in sorted_periods:
-                    if p.block_size == 2:
+                    if p.block_size == 2 and _slot_allowed(req, p.index_in_session):
                         pids = (p.id,)
                         if any(
                             (wd, pid) in school_blocked
@@ -144,6 +153,8 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                         var = model.NewBoolVar(f"ar_{req.id}_{wd}_{p.id}")
                         x[(req.id, wd, pids)] = var
                         by_req[req.id].append((var, 2))
+                        if p.index_in_session >= 2:
+                            p34_vars.append(var)
                         by_teacher_slot[(req.teacher_id, wd, p.id)].append(var)
                         by_class_slot[(req.class_id, wd, p.id)].append(var)
                         by_teacher_week[req.teacher_id].append((var, 2))
@@ -221,7 +232,7 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                 model.Add(sum(v * cnt for v, cnt in by_teacher_day[(t_id, wd)]) <= rem_d)
 
     if req_satisfied:
-        model.Maximize(sum(req_satisfied.values()))
+        model.Maximize(1000 * sum(req_satisfied.values()) - sum(p34_vars))
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = float(data.timeout_seconds)

@@ -339,6 +339,20 @@ def solve_afternoon_requests(
     ).all()
     aft_wds = [sw.weekday for sw in sw_rows] or [2, 3, 4, 5, 6]
 
+    p34_rule = db.scalar(
+        select(SchoolWeekRule).where(
+            SchoolWeekRule.school_week_id == week_id,
+            SchoolWeekRule.rule_key == "afternoon_allow_p34_class_ids",
+        )
+    )
+    allow_p34_class_ids: set[int] = set()
+    if p34_rule and isinstance(p34_rule.value, list):
+        for cid_val in p34_rule.value:
+            try:
+                allow_p34_class_ids.add(int(cid_val))
+            except (TypeError, ValueError):
+                continue
+
     out = solve_afternoon_requests_cpsat(
         AfternoonSolverInput(
             teachers=[
@@ -377,6 +391,7 @@ def solve_afternoon_requests(
                 for u in db.scalars(select(TeacherUnavailability)).all()
             ],
             afternoon_weekdays=aft_wds,
+            allow_p34_class_ids=allow_p34_class_ids,
             blocked_slots=[
                 SolverBlockedSlot(class_id=b.class_id, weekday=b.weekday, period_id=b.period_id)
                 for b in db.scalars(
@@ -665,6 +680,20 @@ def solve_afternoon_requests(
     ).all()
     aft_wds = [sw.weekday for sw in sw_rows] or [2, 3, 4, 5, 6]
 
+    p34_rule = db.scalar(
+        select(SchoolWeekRule).where(
+            SchoolWeekRule.school_week_id == week_id,
+            SchoolWeekRule.rule_key == "afternoon_allow_p34_class_ids",
+        )
+    )
+    allow_p34_class_ids: set[int] = set()
+    if p34_rule and isinstance(p34_rule.value, list):
+        for cid_val in p34_rule.value:
+            try:
+                allow_p34_class_ids.add(int(cid_val))
+            except (TypeError, ValueError):
+                continue
+
     out = solve_afternoon_requests_cpsat(
         AfternoonSolverInput(
             teachers=[
@@ -703,6 +732,7 @@ def solve_afternoon_requests(
                 for u in db.scalars(select(TeacherUnavailability)).all()
             ],
             afternoon_weekdays=aft_wds,
+            allow_p34_class_ids=allow_p34_class_ids,
             blocked_slots=[
                 SolverBlockedSlot(class_id=b.class_id, weekday=b.weekday, period_id=b.period_id)
                 for b in db.scalars(

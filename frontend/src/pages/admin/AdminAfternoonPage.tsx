@@ -107,6 +107,41 @@ export function AdminAfternoonPage() {
     enabled: weekId > 0,
   });
 
+  const { data: weekRules = [] } = useQuery({
+    queryKey: ["week-rules", weekId],
+    queryFn: () =>
+      apiFetch<Array<{ id: number; rule_key: string; value: unknown }>>(`/school-weeks/${weekId}/rules`),
+    enabled: weekId > 0,
+  });
+
+  const allowP34Set = useMemo(() => {
+    const r = weekRules.find((x) => x.rule_key === "afternoon_allow_p34_class_ids");
+    if (!r || !Array.isArray(r.value)) return new Set<number>();
+    return new Set<number>(r.value.map(Number).filter((n) => !Number.isNaN(n)));
+  }, [weekRules]);
+
+  const toggleClassP34Mut = useMutation({
+    mutationFn: (classId: number) => {
+      const next = new Set(allowP34Set);
+      if (next.has(classId)) next.delete(classId);
+      else next.add(classId);
+      return apiFetch(`/school-weeks/${weekId}/rules`, {
+        method: "PUT",
+        body: JSON.stringify([
+          {
+            rule_key: "afternoon_allow_p34_class_ids",
+            value: Array.from(next).sort((a, b) => a - b),
+            scope_type: "school",
+          },
+        ]),
+      });
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["week-rules", weekId] }),
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không cập nhật được cấu hình Tiết 3,4." });
+    },
+  });
+
   const teacherMap = useMemo(() => Object.fromEntries(teachers.map((t) => [t.id, t])), [teachers]);
   const classMap = useMemo(() => Object.fromEntries(classes.map((c) => [c.id, c])), [classes]);
   const subjectMap = useMemo(() => Object.fromEntries(subjects.map((s) => [s.id, s])), [subjects]);
@@ -442,10 +477,30 @@ export function AdminAfternoonPage() {
               </tr>
             </thead>
             <tbody>
-              {sortedClasses.map((cls) => (
+              {sortedClasses.map((cls) => {
+                const allowP34 = allowP34Set.has(cls.id);
+                return (
                 <tr key={cls.id} className="hover:bg-slate-50/70">
-                  <td className="sticky left-0 z-10 bg-white border border-slate-300 px-3 py-1.5 font-semibold text-slate-900">
-                    {cls.name}
+                  <td className="sticky left-0 z-10 bg-white border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-900">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span>{cls.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleClassP34Mut.mutate(cls.id)}
+                        title={
+                          allowP34
+                            ? "Đang bật: cho phép lớp này học bù thêm Tiết 3,4 (bấm để tắt)"
+                            : "Đang tắt: chỉ xếp Tiết 1,2 (bấm để cho phép bù Tiết 3,4)"
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer transition ${
+                          allowP34
+                            ? "bg-sky-600 text-white border-sky-600"
+                            : "bg-slate-50 text-slate-400 border-slate-200 hover:border-slate-400"
+                        }`}
+                      >
+                        +3,4
+                      </button>
+                    </div>
                   </td>
                   {weekdays.map((wd) =>
                     afternoonPeriods.map((p) => {
@@ -513,7 +568,9 @@ export function AdminAfternoonPage() {
                         <td
                           key={`${cls.id}-${wd}-${p.id}`}
                           onClick={() => openCellModal(cls, wd, p, undefined, undefined)}
-                          className="border border-slate-300 px-1.5 py-1 text-center text-slate-300 cursor-pointer hover:bg-blue-50/50"
+                          className={`border border-slate-300 px-1.5 py-1 text-center text-slate-300 cursor-pointer hover:bg-blue-50/50 ${
+                            p.index_in_session >= 2 && !allowP34 ? "bg-slate-50/70" : ""
+                          }`}
                         >
                           &nbsp;
                         </td>
@@ -521,7 +578,8 @@ export function AdminAfternoonPage() {
                     }),
                   )}
                 </tr>
-              ))}
+              );
+              })}
 
               {/* Hàng nhóm gộp (LessonGroups) giống Sinh(A1,2,3), Anh(tất cả 12)... */}
               {lessonGroups.map((lg) => {
@@ -585,16 +643,58 @@ export function AdminAfternoonPage() {
                 </option>
               ))}
             </select>
-            <select
-              value={reqKind}
-              onChange={(e) => setReqKind(e.target.value as "normal" | "makeup" | "extra" | "review")}
-              className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
-            >
-              <option value="normal">Thường / Ôn thi</option>
-              <option value="makeup">Bù CT (makeup)</option>
-              <option value="extra">Hỗ trợ CĐ (extra)</option>
-              <option value="review">Ôn thi TN (review)</option>
-            </select>
+            {/* Nút chọn Lịch học / Lịch bù */}
+            <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  if (reqKind === "makeup") setReqKind("normal");
+                }}
+                className={`px-2.5 py-1 font-medium cursor-pointer ${
+                  reqKind !== "makeup" ? "bg-emerald-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                Lịch học
+              </button>
+              <button
+                type="button"
+                onClick={() => setReqKind("makeup")}
+                className={`px-2.5 py-1 font-medium cursor-pointer border-l border-slate-300 ${
+                  reqKind === "makeup" ? "bg-sky-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                Lịch bù
+              </button>
+            </div>
+
+            {reqKind !== "makeup" ? (
+              <select
+                value={reqKind}
+                onChange={(e) => setReqKind(e.target.value as "normal" | "extra" | "review")}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              >
+                <option value="normal">Thường / Ôn thi</option>
+                <option value="extra">Hỗ trợ CĐ</option>
+                <option value="review">Ôn thi TN</option>
+              </select>
+            ) : (
+              (() => {
+                const activeReqClsId = reqClassId || sortedClasses[0]?.id || 0;
+                const activeReqCls = classMap[activeReqClsId];
+                const checked = allowP34Set.has(activeReqClsId);
+                return (
+                  <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-sky-50 border border-sky-200 text-xs text-sky-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => activeReqClsId && toggleClassP34Mut.mutate(activeReqClsId)}
+                      className="rounded border-sky-400"
+                    />
+                    <span>Cho phép lớp {activeReqCls?.name ?? ""} dạy thêm Tiết 3,4 khi bù</span>
+                  </label>
+                );
+              })()
+            )}
             <input
               type="text"
               value={reqNote}

@@ -117,3 +117,34 @@ def test_afternoon_over_capacity_returns_unplaced_with_clear_reason():
     assert len(out.unplaced_request_ids) == 1
     assert out.max_requests_per_class == 3
     assert any("vượt sức chứa" in c.lower() for c in out.conflicts)
+
+
+def test_afternoon_p34_only_allowed_for_makeup_and_enabled_classes():
+    # Chỉ có 1 ngày Thứ 2 với 2 kíp: Tiết 1,2 (id=10) và Tiết 3,4 (id=11)
+    # Lớp 1 (không bật p34) có 2 yêu cầu makeup -> chỉ xếp được 1 cái vào Tiết 1,2; cái thứ 2 unplaced (không được đẩy sang Tiết 3,4).
+    # Lớp 2 (có bật p34) có 1 yêu cầu normal + 1 yêu cầu makeup -> normal vào Tiết 1,2, makeup vào Tiết 3,4!
+    inp = AfternoonSolverInput(
+        teachers=[SolverTeacher(1, "GV01", 30, 8, True), SolverTeacher(2, "GV02", 30, 8, True)],
+        classes=[SolverClass(1, "10A1", None, True), SolverClass(2, "10B4", None, True)],
+        subjects=[SolverSubject(1, "Toán", True, True)],
+        afternoon_periods=[
+            SolverPeriod(10, session_id=2, session_order=2, index_in_session=1, block_size=2),
+            SolverPeriod(11, session_id=2, session_order=2, index_in_session=2, block_size=2),
+        ],
+        requests=[
+            AfternoonRequestItem(id=1, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="makeup"),
+            AfternoonRequestItem(id=2, class_id=1, subject_id=1, teacher_id=1, periods=2, block_size=2, kind="makeup"),
+            AfternoonRequestItem(id=3, class_id=2, subject_id=1, teacher_id=2, periods=2, block_size=2, kind="normal"),
+            AfternoonRequestItem(id=4, class_id=2, subject_id=1, teacher_id=2, periods=2, block_size=2, kind="makeup"),
+        ],
+        existing_entries=[],
+        afternoon_weekdays=[2],
+        allow_p34_class_ids={2},
+    )
+    out = solve_afternoon_requests_cpsat(inp)
+    assert out.status in {"OPTIMAL", "FEASIBLE"}
+    # Lớp 1 chỉ đặt được 1/2 (không dùng Tiết 3,4), lớp 2 đặt được cả 2 (normal ở P12, makeup ở P34)
+    assert len(out.unplaced_request_ids) == 1
+    assert out.unplaced_request_ids[0] in {1, 2}
+    c2_entries = sorted((e.period_id for e in out.entries if e.class_id == 2))
+    assert c2_entries == [10, 11]
