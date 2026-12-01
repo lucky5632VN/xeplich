@@ -263,6 +263,8 @@ class AfternoonSolveResponse(BaseModel):
     placed_request_ids: list[int]
     unplaced_request_ids: list[int]
     created_count: int
+    conflicts: list[str] = []
+    max_requests_per_class: int = 0
 
 
 @router.post(
@@ -272,6 +274,7 @@ class AfternoonSolveResponse(BaseModel):
 def solve_afternoon_requests(
     week_id: int,
     save: bool = Query(default=True),
+    replace_unlocked: bool = Query(default=True),
     timeout_seconds: int = Query(default=30, ge=1, le=300),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -287,6 +290,7 @@ def solve_afternoon_requests(
     aft_periods = list(
         db.scalars(select(Period).where(Period.session_id == aft_session.id)).all()
     )
+    aft_period_ids = {p.id for p in aft_periods}
     all_periods = list(db.scalars(select(Period)).all())
     block_sizes = {p.id: p.block_size for p in all_periods}
 
@@ -325,6 +329,7 @@ def solve_afternoon_requests(
             room_id=e.room_id,
         )
         for e in db.scalars(select(TimetableEntry).where(TimetableEntry.school_week_id == week_id)).all()
+        if not (replace_unlocked and not e.is_locked and e.period_id in aft_period_ids)
     ]
     sw_rows = db.scalars(
         select(SchoolSessionWeekday).where(
@@ -396,7 +401,18 @@ def solve_afternoon_requests(
     )
 
     created_count = 0
-    if save and out.entries:
+    if save:
+        if replace_unlocked and aft_period_ids:
+            old_rows = db.scalars(
+                select(TimetableEntry).where(
+                    TimetableEntry.school_week_id == week_id,
+                    TimetableEntry.period_id.in_(aft_period_ids),
+                    TimetableEntry.is_locked.is_(False),
+                )
+            ).all()
+            for r in old_rows:
+                db.delete(r)
+            db.flush()
         for ge in out.entries:
             db.add(
                 TimetableEntry(
@@ -418,6 +434,8 @@ def solve_afternoon_requests(
         placed_request_ids=out.placed_request_ids,
         unplaced_request_ids=out.unplaced_request_ids,
         created_count=created_count,
+        conflicts=out.conflicts,
+        max_requests_per_class=out.max_requests_per_class,
     )
 
 
@@ -571,6 +589,8 @@ class AfternoonSolveResponse(BaseModel):
     placed_request_ids: list[int]
     unplaced_request_ids: list[int]
     created_count: int
+    conflicts: list[str] = []
+    max_requests_per_class: int = 0
 
 
 @router.post(
@@ -580,6 +600,7 @@ class AfternoonSolveResponse(BaseModel):
 def solve_afternoon_requests(
     week_id: int,
     save: bool = Query(default=True),
+    replace_unlocked: bool = Query(default=True),
     timeout_seconds: int = Query(default=30, ge=1, le=300),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -595,6 +616,7 @@ def solve_afternoon_requests(
     aft_periods = list(
         db.scalars(select(Period).where(Period.session_id == aft_session.id)).all()
     )
+    aft_period_ids = {p.id for p in aft_periods}
     all_periods = list(db.scalars(select(Period)).all())
     block_sizes = {p.id: p.block_size for p in all_periods}
 
@@ -633,6 +655,7 @@ def solve_afternoon_requests(
             room_id=e.room_id,
         )
         for e in db.scalars(select(TimetableEntry).where(TimetableEntry.school_week_id == week_id)).all()
+        if not (replace_unlocked and not e.is_locked and e.period_id in aft_period_ids)
     ]
     sw_rows = db.scalars(
         select(SchoolSessionWeekday).where(
@@ -704,7 +727,18 @@ def solve_afternoon_requests(
     )
 
     created_count = 0
-    if save and out.entries:
+    if save:
+        if replace_unlocked and aft_period_ids:
+            old_rows = db.scalars(
+                select(TimetableEntry).where(
+                    TimetableEntry.school_week_id == week_id,
+                    TimetableEntry.period_id.in_(aft_period_ids),
+                    TimetableEntry.is_locked.is_(False),
+                )
+            ).all()
+            for r in old_rows:
+                db.delete(r)
+            db.flush()
         for ge in out.entries:
             db.add(
                 TimetableEntry(
@@ -726,5 +760,7 @@ def solve_afternoon_requests(
         placed_request_ids=out.placed_request_ids,
         unplaced_request_ids=out.unplaced_request_ids,
         created_count=created_count,
+        conflicts=out.conflicts,
+        max_requests_per_class=out.max_requests_per_class,
     )
 

@@ -148,6 +148,59 @@ export interface TimetableChangeLog {
   summary: string;
 }
 
+export interface AfternoonRequest {
+  id: number;
+  school_week_id: number;
+  class_id: number;
+  subject_id: number;
+  periods: number;
+  block_size: number;
+  kind: "normal" | "makeup" | "extra" | "review";
+  note: string | null;
+}
+
+export interface AfternoonSolveResponse {
+  status: string;
+  solve_time_seconds: number;
+  placed_request_ids: number[];
+  unplaced_request_ids: number[];
+  created_count: number;
+  conflicts: string[];
+  max_requests_per_class: number;
+}
+
+export interface ClassBlockedSlot {
+  id: number;
+  school_week_id: number | null;
+  class_id: number;
+  weekday: number;
+  period_id: number;
+  reason: string | null;
+}
+
+export interface SchoolEvent {
+  id: number;
+  school_week_id: number;
+  weekday: number;
+  period_id: number;
+  scope: "school" | "class";
+  class_id: number | null;
+  title: string;
+  is_blocking: boolean;
+  block_auto: boolean;
+}
+
+export interface LessonGroup {
+  id: number;
+  school_week_id: number;
+  weekday: number;
+  period_id: number;
+  teacher_id: number;
+  subject_id: number;
+  kind: string;
+  class_ids: number[];
+}
+
 export interface ExcelImportResult {
   kind: string;
   dry_run: boolean;

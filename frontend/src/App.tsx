@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from "./hooks/useAuth";
 import { LoginPage } from "./pages/LoginPage";
 import { AdminDataPage } from "./pages/admin/AdminDataPage";
 import { AdminExcelPage } from "./pages/admin/AdminExcelPage";
+import { AdminAfternoonPage } from "./pages/admin/AdminAfternoonPage";
 import { AdminTimetablePage } from "./pages/admin/AdminTimetablePage";
 import { TeacherSchedulePage } from "./pages/teacher/TeacherSchedulePage";
 
@@ -51,6 +52,14 @@ export default function App() {
               element={
                 <ProtectedRoute requiredRole="admin">
                   <AdminTimetablePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/afternoon"
+              element={
+                <ProtectedRoute requiredRole="admin">
+                  <AdminAfternoonPage />
                 </ProtectedRoute>
               }
             />

@@ -40,6 +40,10 @@ export function Layout({ children }: { children: ReactNode }) {
                   <Calendar className="w-4 h-4" />
                   Xếp TKB
                 </NavLink>
+                <NavLink to="/admin/afternoon" className={linkClass}>
+                  <Calendar className="w-4 h-4" />
+                  TKB Chiều
+                </NavLink>
                 <NavLink to="/admin/data" className={linkClass}>
                   <Database className="w-4 h-4" />
                   Quản lý dữ liệu
