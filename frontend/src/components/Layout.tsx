@@ -69,7 +69,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </nav>
         </div>
       </header>
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6">{children}</main>
+      <main className="flex-1 max-w-[1440px] w-full mx-auto p-3 md:p-4">{children}</main>
     </div>
   );
 }

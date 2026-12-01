@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, CheckCircle2, Lock, Plus, Sparkles, Trash2, Unlock } from "lucide-react";
+import { Ban, CalendarOff, CheckCircle2, Lock, Plus, Sparkles, Trash2, Unlock } from "lucide-react";
 import { ApiError, apiFetch } from "../../api/client";
 import type {
   AfternoonRequest,
@@ -58,6 +58,12 @@ export function AdminAfternoonPage() {
   const [formSubjectId, setFormSubjectId] = useState<number>(0);
   const [formTeacherId, setFormTeacherId] = useState<number>(0);
   const [formNote, setFormNote] = useState<string>("");
+
+  // Modal lịch nghỉ / sự kiện toàn trường theo tuần
+  const [showEventModal, setShowEventModal] = useState(false);
+  const [evTitle, setEvTitle] = useState("Họp CB, cơ quan");
+  const [evWeekday, setEvWeekday] = useState<number>(5);
+  const [evPeriodOpt, setEvPeriodOpt] = useState<string>("all");
 
   // Form thêm yêu cầu buổi chiều
   const [reqClassId, setReqClassId] = useState<number>(0);
@@ -339,6 +345,41 @@ export function AdminAfternoonPage() {
     },
   });
 
+  const createEventMut = useMutation({
+    mutationFn: async () => {
+      const targetPeriods =
+        evPeriodOpt === "all"
+          ? afternoonPeriods
+          : afternoonPeriods.filter((p) => String(p.id) === evPeriodOpt);
+      for (const p of targetPeriods) {
+        await apiFetch("/school-events", {
+          method: "POST",
+          body: JSON.stringify({
+            school_week_id: weekId,
+            weekday: evWeekday,
+            period_id: p.id,
+            scope: "school",
+            title: evTitle.trim() || "Nghỉ toàn trường",
+            is_blocking: true,
+            block_auto: true,
+          }),
+        });
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["school-events", weekId] });
+      setBanner({ type: "ok", text: "Đã thêm lịch nghỉ / sự kiện toàn trường." });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thêm được sự kiện." });
+    },
+  });
+
+  const deleteEventMut = useMutation({
+    mutationFn: (eventId: number) => apiFetch(`/school-events/${eventId}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["school-events", weekId] }),
+  });
+
   const openCellModal = (cls: SchoolClass, weekday: number, period: Period, entry?: TimetableEntry, blocked?: ClassBlockedSlot) => {
     setEditingCell({ cls, weekday, period, entry, blocked });
     const clsAssign = assignments.find((a) => a.class_id === cls.id);
@@ -402,6 +443,21 @@ export function AdminAfternoonPage() {
           />
 
           <button
+            type="button"
+            onClick={() => setShowEventModal(true)}
+            disabled={weekId === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-sm font-medium cursor-pointer"
+          >
+            <CalendarOff className="w-4 h-4" />
+            Lịch nghỉ trường
+            {schoolEvents.length > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[11px]">
+                {schoolEvents.length}
+              </span>
+            )}
+          </button>
+
+          <button
             onClick={() => solveMut.mutate()}
             disabled={solveMut.isPending || weekId === 0}
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
@@ -436,19 +492,19 @@ export function AdminAfternoonPage() {
         </div>
       )}
 
-      {/* Bảng lưới buổi chiều theo đúng định dạng file Excel mẫu */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+      {/* Bảng lưới buổi chiều vừa khít 1 khung hình */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         {afternoonPeriods.length === 0 ? (
           <div className="p-6 text-center text-sm text-slate-500">
             Chưa cấu hình buổi chiều (`order_index = 2`). Vui lòng kiểm tra cấu hình buổi học.
           </div>
         ) : (
-          <table className="w-full border-collapse text-xs">
+          <table className="w-full table-fixed border-collapse text-[11px] leading-tight">
             <thead>
               <tr className="bg-slate-100 text-slate-800">
                 <th
                   rowSpan={2}
-                  className="sticky left-0 z-10 bg-slate-100 border border-slate-300 px-3 py-2 text-left font-bold min-w-[92px]"
+                  className="bg-slate-100 border border-slate-300 px-1.5 py-1.5 text-left font-bold w-[84px]"
                 >
                   LỚP / THỨ
                 </th>
@@ -456,7 +512,7 @@ export function AdminAfternoonPage() {
                   <th
                     key={wd}
                     colSpan={afternoonPeriods.length}
-                    className="border border-slate-300 px-2 py-1.5 text-center font-bold bg-slate-100"
+                    className="border border-slate-300 px-1 py-1 text-center font-bold bg-slate-100"
                   >
                     {formatWeekday(wd)}
                     {activeWeek ? ` (${addDaysIso(activeWeek.start_date, wd - 2)})` : ""}
@@ -468,7 +524,7 @@ export function AdminAfternoonPage() {
                   afternoonPeriods.map((p) => (
                     <th
                       key={`${wd}-${p.id}`}
-                      className="border border-slate-300 px-2 py-1 text-center font-semibold min-w-[105px]"
+                      className="border border-slate-300 px-1 py-1 text-center font-semibold"
                     >
                       {p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`}
                     </th>
@@ -865,6 +921,103 @@ export function AdminAfternoonPage() {
               >
                 Lưu tiết
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal quản lý Lịch nghỉ / Sự kiện toàn trường buổi chiều */}
+      {showEventModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">
+                Lịch nghỉ / Sự kiện toàn trường {activeWeek ? `(Tuần ${activeWeek.week_number})` : ""}
+              </h3>
+              <button
+                onClick={() => setShowEventModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
+              <input
+                type="text"
+                value={evTitle}
+                onChange={(e) => setEvTitle(e.target.value)}
+                placeholder="Tên lịch trình (vd: Họp CB, Nghỉ lễ...)"
+                className="sm:col-span-3 border border-slate-300 rounded-lg px-2.5 py-1.5"
+              />
+              <select
+                value={evWeekday}
+                onChange={(e) => setEvWeekday(Number(e.target.value))}
+                className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+              >
+                {weekdays.map((wd) => (
+                  <option key={wd} value={wd}>
+                    {formatWeekday(wd)}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={evPeriodOpt}
+                onChange={(e) => setEvPeriodOpt(e.target.value)}
+                className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+              >
+                <option value="all">Cả buổi chiều</option>
+                {afternoonPeriods.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => createEventMut.mutate()}
+                disabled={createEventMut.isPending || !evTitle.trim()}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-medium cursor-pointer"
+              >
+                + Thêm lịch nghỉ
+              </button>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+              {schoolEvents.length === 0 ? (
+                <div className="p-4 text-center text-slate-400">
+                  Tuần này chưa có lịch nghỉ / sự kiện toàn trường nào.
+                </div>
+              ) : (
+                schoolEvents.map((ev) => {
+                  const pObj = afternoonPeriods.find((p) => p.id === ev.period_id);
+                  const pLabel = pObj
+                    ? pObj.index_in_session === 1
+                      ? "Tiết 1,2"
+                      : pObj.index_in_session === 2
+                        ? "Tiết 3,4"
+                        : `Tiết ${pObj.index_in_session}`
+                    : `Tiết #${ev.period_id}`;
+                  return (
+                    <div key={ev.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-amber-900">{ev.title}</span>
+                        <span className="ml-2 text-slate-500">
+                          {formatWeekday(ev.weekday)} — {pLabel}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => deleteEventMut.mutate(ev.id)}
+                        className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                        title="Xoá sự kiện"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

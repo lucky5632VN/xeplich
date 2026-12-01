@@ -320,18 +320,7 @@ def main() -> None:
             12: (7, aft_p12), 13: (7, aft_p34),
         }
 
-        # Sự kiện Thứ 5 Tiết 1,2: "Họp CB, cơ quan"
-        db.add(
-            SchoolEvent(
-                school_week_id=w13.id,
-                weekday=5,
-                period_id=aft_p12.id,
-                scope="school",
-                title="Họp CB, cơ quan",
-                is_blocking=True,
-                block_auto=True,
-            )
-        )
+        # Không tạo mặc định sự kiện "Họp CB, cơ quan"; admin tự cấu hình theo từng tuần trên UI TKB Chiều.
 
         # Resolve short teacher name by class+subject or suffix match
         def resolve_teacher(c_name: str, s_name: str, t_short: str) -> Teacher:
