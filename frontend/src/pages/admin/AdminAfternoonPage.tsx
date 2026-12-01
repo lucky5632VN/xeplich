@@ -1270,11 +1270,26 @@ export function AdminAfternoonPage() {
                           a.subject_id === formSubjectId &&
                           a.teacher_id === t.id,
                       );
+                    const taughtClasses = Array.from(
+                      new Set(
+                        assignments
+                          .filter((a) => a.teacher_id === t.id && a.subject_id === formSubjectId)
+                          .map((a) => classMap[a.class_id]?.name)
+                          .filter(Boolean),
+                      ),
+                    ).sort();
+                    const classInfo =
+                      taughtClasses.length > 0
+                        ? taughtClasses.length > 4
+                          ? ` — dạy: ${taughtClasses.slice(0, 4).join(", ")}... (${taughtClasses.length} lớp)`
+                          : ` — dạy: ${taughtClasses.join(", ")} (${taughtClasses.length} lớp)`
+                        : "";
                     return (
                       <option key={t.id} value={t.id}>
                         {t.code}
                         {t.full_name !== t.code ? ` (${t.full_name})` : ""}
-                        {isAssigned ? " — Phân công lớp" : ""}
+                        {isAssigned ? " [Phân công lớp]" : ""}
+                        {classInfo}
                       </option>
                     );
                   })}

@@ -11,6 +11,7 @@ import type {
   Subject,
   SystemSettings,
   Teacher,
+  TeacherSubject,
 } from "../../types";
 
 type TabKey = "teachers" | "subjects" | "classes" | "assignments" | "schedule" | "rooms" | "settings";
@@ -22,6 +23,10 @@ export function AdminDataPage() {
 
   const { data: teachers = [] } = useQuery({ queryKey: ["teachers"], queryFn: () => apiFetch<Teacher[]>("/teachers") });
   const { data: subjects = [] } = useQuery({ queryKey: ["subjects"], queryFn: () => apiFetch<Subject[]>("/subjects") });
+  const { data: teacherSubjects = [] } = useQuery({
+    queryKey: ["teacher-subjects"],
+    queryFn: () => apiFetch<TeacherSubject[]>("/teacher-subjects"),
+  });
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
   const { data: assignments = [] } = useQuery({ queryKey: ["assignments"], queryFn: () => apiFetch<Assignment[]>("/assignments") });
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: () => apiFetch<ScheduleSession[]>("/sessions") });
@@ -248,6 +253,36 @@ export function AdminDataPage() {
   const teacherMap = Object.fromEntries(teachers.map((t) => [t.id, t]));
   const subjectMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
   const classMap = Object.fromEntries(classes.map((c) => [c.id, c]));
+
+  const getTeachersForSubject = (subjectId: number) => {
+    if (!subjectId) return teachers;
+    const validIds = new Set<number>();
+    for (const ts of teacherSubjects) {
+      if (ts.subject_id === subjectId) validIds.add(ts.teacher_id);
+    }
+    for (const a of assignments) {
+      if (a.subject_id === subjectId) validIds.add(a.teacher_id);
+    }
+    return validIds.size > 0 ? teachers.filter((t) => validIds.has(t.id)) : teachers;
+  };
+
+  const formatTeacherWithClasses = (t: Teacher, subjectId?: number) => {
+    const taughtClassNames = Array.from(
+      new Set(
+        assignments
+          .filter((a) => a.teacher_id === t.id && (!subjectId || a.subject_id === subjectId))
+          .map((a) => classMap[a.class_id]?.name)
+          .filter(Boolean),
+      ),
+    ).sort();
+    const base = t.full_name !== t.code ? `${t.code} (${t.full_name})` : t.code;
+    if (taughtClassNames.length === 0) return `${base} — chưa dạy lớp nào`;
+    const preview =
+      taughtClassNames.length > 5
+        ? `${taughtClassNames.slice(0, 5).join(", ")}... (${taughtClassNames.length} lớp)`
+        : `${taughtClassNames.join(", ")} (${taughtClassNames.length} lớp)`;
+    return `${base} — dạy: ${preview}`;
+  };
 
   return (
     <div className="space-y-4">
@@ -486,7 +521,11 @@ export function AdminDataPage() {
             </select>
             <select value={aForm.teacher_id} onChange={(e) => setAForm({ ...aForm, teacher_id: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-3 py-2 text-sm">
               <option value={0}>-- Chọn giáo viên --</option>
-              {teachers.map((t) => <option key={t.id} value={t.id}>{t.code} - {t.full_name}</option>)}
+              {getTeachersForSubject(aForm.subject_id).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {formatTeacherWithClasses(t, aForm.subject_id || undefined)}
+                </option>
+              ))}
             </select>
             <button onClick={() => createAssignment.mutate()} className="bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">
               Lưu phân công
@@ -723,13 +762,28 @@ export function AdminDataPage() {
                   onChange={(e) => setSubTeacherId(Number(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
                 >
-                  {teachers
-                    .filter((x) => x.id !== subModalTeacher.id && x.is_active)
-                    .map((x) => (
+                  {(() => {
+                    const origSubjIds = new Set(
+                      assignments.filter((a) => a.teacher_id === subModalTeacher.id).map((a) => a.subject_id),
+                    );
+                    const sameSubjectTeachers = teachers.filter(
+                      (x) =>
+                        x.id !== subModalTeacher.id &&
+                        x.is_active &&
+                        (origSubjIds.size === 0 ||
+                          teacherSubjects.some((ts) => ts.teacher_id === x.id && origSubjIds.has(ts.subject_id)) ||
+                          assignments.some((a) => a.teacher_id === x.id && origSubjIds.has(a.subject_id))),
+                    );
+                    const list =
+                      sameSubjectTeachers.length > 0
+                        ? sameSubjectTeachers
+                        : teachers.filter((x) => x.id !== subModalTeacher.id && x.is_active);
+                    return list.map((x) => (
                       <option key={x.id} value={x.id}>
-                        {x.code} ({x.full_name})
+                        {formatTeacherWithClasses(x)}
                       </option>
-                    ))}
+                    ));
+                  })()}
                 </select>
               </div>
               <div>
@@ -827,14 +881,17 @@ export function AdminDataPage() {
             <h3 className="font-bold text-slate-900">
               Đổi GV phụ trách: {classMap[editingAssign.class_id]?.name} — {subjectMap[editingAssign.subject_id]?.name}
             </h3>
+            <p className="text-xs text-slate-500">
+              Chỉ hiển thị các GV dạy môn {subjectMap[editingAssign.subject_id]?.name} và các lớp đang phụ trách:
+            </p>
             <select
               value={editAssignTeacherId}
               onChange={(e) => setEditAssignTeacherId(Number(e.target.value))}
               className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm"
             >
-              {teachers.map((t) => (
+              {getTeachersForSubject(editingAssign.subject_id).map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.code} ({t.full_name})
+                  {formatTeacherWithClasses(t, editingAssign.subject_id)}
                 </option>
               ))}
             </select>
