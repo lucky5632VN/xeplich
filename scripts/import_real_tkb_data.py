@@ -365,16 +365,7 @@ def main() -> None:
                 if not txt:
                     continue
                 if txt.lower() == "x":
-                    db.add(
-                        ClassBlockedSlot(
-                            school_week_id=w13.id,
-                            class_id=cls.id,
-                            weekday=wd,
-                            period_id=p_obj.id,
-                            reason="Chặn xếp buổi chiều (TKB 13)",
-                        )
-                    )
-                    blocked_added += 1
+                    # Không tự động khoá sẵn ô 'x' để thầy cô chủ động chọn ô chặn khi cần
                     continue
                 parsed_cell = parse_afternoon_cell(txt)
                 if not parsed_cell:

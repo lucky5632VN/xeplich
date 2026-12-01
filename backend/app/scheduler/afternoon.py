@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+import random
 import time as time_mod
 
 from ortools.sat.python import cp_model
@@ -42,6 +43,7 @@ class AfternoonSolverInput:
     blocked_slots: list[SolverBlockedSlot] = field(default_factory=list)
     school_events: list[SolverSchoolEvent] = field(default_factory=list)
     allow_p34_class_ids: set[int] | None = None
+    random_seed: int | None = None
     timeout_seconds: int = 30
 
 
@@ -232,11 +234,20 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                 model.Add(sum(v * cnt for v, cnt in by_teacher_day[(t_id, wd)]) <= rem_d)
 
     if req_satisfied:
-        model.Maximize(1000 * sum(req_satisfied.values()) - sum(p34_vars))
+        if data.random_seed is not None:
+            rng = random.Random(data.random_seed)
+            rand_terms = [rng.randint(1, 50) * v for v in x.values()]
+            model.Maximize(10000 * sum(req_satisfied.values()) - 100 * sum(p34_vars) + sum(rand_terms))
+        else:
+            model.Maximize(1000 * sum(req_satisfied.values()) - sum(p34_vars))
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = float(data.timeout_seconds)
     solver.parameters.num_search_workers = 4
+    if data.random_seed is not None:
+        solver.parameters.random_seed = data.random_seed
+        solver.parameters.randomize_search = True
+        solver.parameters.num_search_workers = 1
     status_code = solver.Solve(model)
     elapsed = round(time_mod.perf_counter() - start_ts, 4)
 

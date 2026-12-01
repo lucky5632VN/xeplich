@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, CalendarOff, CheckCircle2, Lock, Plus, Sparkles, Trash2, Unlock } from "lucide-react";
-import { ApiError, apiFetch } from "../../api/client";
+import { Ban, BarChart3, CalendarOff, CheckCircle2, Copy, Eraser, FileSpreadsheet, Lock, Plus, Sparkles, Trash2, Unlock } from "lucide-react";
+import { ApiError, apiFetch, getStoredToken } from "../../api/client";
 import type {
   AfternoonRequest,
   AfternoonSolveResponse,
@@ -16,6 +16,7 @@ import type {
   Subject,
   SystemSettings,
   Teacher,
+  TeacherSubject,
   TimetableEntry,
 } from "../../types";
 import { formatWeekday } from "../../utils/dateUtils";
@@ -65,6 +66,18 @@ export function AdminAfternoonPage() {
   const [evWeekday, setEvWeekday] = useState<number>(5);
   const [evPeriodOpt, setEvPeriodOpt] = useState<string>("all");
 
+  // Modal tạo tuần mới
+  const [showNewWeekModal, setShowNewWeekModal] = useState(false);
+  const [newWeekYear, setNewWeekYear] = useState<number>(2026);
+  const [newWeekNum, setNewWeekNum] = useState<number>(14);
+  const [newWeekStart, setNewWeekStart] = useState<string>("2026-12-07");
+  const [copyFromCurrent, setCopyFromCurrent] = useState<boolean>(true);
+
+  // Bảng theo dõi số tiết theo GV & Lớp + highlight GV trên lưới
+  const [showStatsPanel, setShowStatsPanel] = useState(false);
+  const [statsTab, setStatsTab] = useState<"teacher" | "class">("teacher");
+  const [highlightTeacherId, setHighlightTeacherId] = useState<number | null>(null);
+
   // Form thêm yêu cầu buổi chiều
   const [reqClassId, setReqClassId] = useState<number>(0);
   const [reqSubjectId, setReqSubjectId] = useState<number>(0);
@@ -75,6 +88,10 @@ export function AdminAfternoonPage() {
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
   const { data: teachers = [] } = useQuery({ queryKey: ["teachers"], queryFn: () => apiFetch<Teacher[]>("/teachers") });
   const { data: subjects = [] } = useQuery({ queryKey: ["subjects"], queryFn: () => apiFetch<Subject[]>("/subjects") });
+  const { data: teacherSubjects = [] } = useQuery({
+    queryKey: ["teacher-subjects"],
+    queryFn: () => apiFetch<TeacherSubject[]>("/teacher-subjects"),
+  });
   const { data: assignments = [] } = useQuery({ queryKey: ["assignments"], queryFn: () => apiFetch<Assignment[]>("/assignments") });
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: () => apiFetch<ScheduleSession[]>("/sessions") });
   const { data: periods = [] } = useQuery({ queryKey: ["periods"], queryFn: () => apiFetch<Period[]>("/periods") });
@@ -221,10 +238,13 @@ export function AdminAfternoonPage() {
   }, [requests]);
 
   const solveMut = useMutation({
-    mutationFn: () =>
-      apiFetch<AfternoonSolveResponse>(`/school-weeks/${weekId}/afternoon-requests/solve?save=true&replace_unlocked=true`, {
-        method: "POST",
-      }),
+    mutationFn: (randomize: boolean) => {
+      const seedParam = randomize ? `&random_seed=${Math.floor(Date.now() % 100000) + 1}` : "";
+      return apiFetch<AfternoonSolveResponse>(
+        `/school-weeks/${weekId}/afternoon-requests/solve?save=true&replace_unlocked=true${seedParam}`,
+        { method: "POST" },
+      );
+    },
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["timetable", weekId] });
       const unplacedCount = res.unplaced_request_ids.length;
@@ -236,6 +256,62 @@ export function AdminAfternoonPage() {
     },
     onError: (e: unknown) => {
       setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Lỗi xếp buổi chiều." });
+    },
+  });
+
+  const clearAfternoonMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ deleted_count: number }>(`/school-weeks/${weekId}/afternoon-timetable`, { method: "DELETE" }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["timetable", weekId] });
+      setBanner({ type: "ok", text: `Đã xoá ${res.deleted_count} ô chưa khoá của buổi chiều.` });
+    },
+  });
+
+  const unlockAllBlockedMut = useMutation({
+    mutationFn: async () => {
+      for (const b of blockedSlots) {
+        await apiFetch(`/class-blocked-slots/${b.id}`, { method: "DELETE" });
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["blocked-slots", weekId] });
+      setBanner({ type: "ok", text: "Đã mở lại toàn bộ các ô bị chặn (x) trong tuần." });
+    },
+  });
+
+  const createWeekMut = useMutation({
+    mutationFn: async () => {
+      const [y, m, d] = newWeekStart.split("-").map(Number);
+      const endDt = new Date(y, m - 1, d + 6);
+      const endStr = `${endDt.getFullYear()}-${String(endDt.getMonth() + 1).padStart(2, "0")}-${String(endDt.getDate()).padStart(2, "0")}`;
+      const created = await apiFetch<SchoolWeek>("/school-weeks", {
+        method: "POST",
+        body: JSON.stringify({
+          year: newWeekYear,
+          week_number: newWeekNum,
+          start_date: newWeekStart,
+          end_date: endStr,
+        }),
+      });
+      if (copyFromCurrent && weekId > 0) {
+        await apiFetch(`/school-weeks/${created.id}/afternoon-requests/copy-from/${weekId}`, {
+          method: "POST",
+        });
+      }
+      return created;
+    },
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ["weeks"] });
+      setSelectedWeekId(created.id);
+      setShowNewWeekModal(false);
+      setBanner({
+        type: "ok",
+        text: `Đã tạo Tuần ${created.week_number}/${created.year}${copyFromCurrent ? " và sao chép yêu cầu từ tuần trước" : ""}.`,
+      });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không tạo được tuần mới (lưu ý ngày bắt đầu phải là Thứ 2)." });
     },
   });
 
@@ -388,13 +464,120 @@ export function AdminAfternoonPage() {
     setFormNote(entry?.note ?? "");
   };
 
-  // Khi chọn môn trong modal, tự gợi ý GV được phân công cho (lớp, môn)
+  // Lọc danh sách GV chỉ gồm những GV dạy môn đang chọn trong modal
+  const teachersForFormSubject = useMemo(() => {
+    const validIds = new Set<number>();
+    for (const ts of teacherSubjects) {
+      if (ts.subject_id === formSubjectId) validIds.add(ts.teacher_id);
+    }
+    if (editingCell) {
+      for (const a of assignments) {
+        if (a.class_id === editingCell.cls.id && a.subject_id === formSubjectId) {
+          validIds.add(a.teacher_id);
+        }
+      }
+    }
+    if (validIds.size === 0) return teachers;
+    return teachers.filter((t) => validIds.has(t.id));
+  }, [teacherSubjects, assignments, teachers, formSubjectId, editingCell]);
+
+  // Khi chọn môn trong modal, tự gợi ý GV được phân công cho (lớp, môn) hoặc GV đầu tiên dạy môn đó
   const handleSubjectChange = (newSubId: number) => {
     setFormSubjectId(newSubId);
+    const validIds = new Set<number>();
+    for (const ts of teacherSubjects) {
+      if (ts.subject_id === newSubId) validIds.add(ts.teacher_id);
+    }
     if (editingCell) {
       const matched = assignments.find((a) => a.class_id === editingCell.cls.id && a.subject_id === newSubId);
-      if (matched) setFormTeacherId(matched.teacher_id);
+      if (matched) {
+        setFormTeacherId(matched.teacher_id);
+        return;
+      }
     }
+    if (!validIds.has(formTeacherId) && validIds.size > 0) {
+      const firstId = Array.from(validIds)[0];
+      setFormTeacherId(firstId);
+    }
+  };
+
+  // Thống kê số tiết chiều theo GV và Lớp để theo dõi nhanh
+  const afternoonPeriodIdsSet = useMemo(() => new Set(afternoonPeriods.map((p) => p.id)), [afternoonPeriods]);
+  const afternoonEntries = useMemo(
+    () => entries.filter((e) => afternoonPeriodIdsSet.has(e.period_id)),
+    [entries, afternoonPeriodIdsSet],
+  );
+
+  const teacherStatsRows = useMemo(() => {
+    const counts = new Map<number, number>();
+    const dayCounts = new Map<string, number>();
+    for (const e of afternoonEntries) {
+      counts.set(e.teacher_id, (counts.get(e.teacher_id) ?? 0) + 2);
+      const dk = `${e.teacher_id}-${e.weekday}`;
+      dayCounts.set(dk, (dayCounts.get(dk) ?? 0) + 2);
+    }
+    return teachers
+      .map((t) => {
+        const total = counts.get(t.id) ?? 0;
+        let maxDay = 0;
+        for (const wd of weekdays) {
+          const dc = dayCounts.get(`${t.id}-${wd}`) ?? 0;
+          if (dc > maxDay) maxDay = dc;
+        }
+        return { teacher: t, totalPeriods: total, maxDayPeriods: maxDay };
+      })
+      .filter((r) => r.totalPeriods > 0)
+      .sort((a, b) => b.totalPeriods - a.totalPeriods || a.teacher.code.localeCompare(b.teacher.code));
+  }, [afternoonEntries, teachers, weekdays]);
+
+  const classStatsRows = useMemo(() => {
+    const reqTotals = new Map<number, number>();
+    for (const r of requests) {
+      reqTotals.set(r.class_id, (reqTotals.get(r.class_id) ?? 0) + r.periods);
+    }
+    const placedTotals = new Map<number, number>();
+    for (const e of afternoonEntries) {
+      placedTotals.set(e.class_id, (placedTotals.get(e.class_id) ?? 0) + 2);
+    }
+    return sortedClasses.map((c) => ({
+      cls: c,
+      reqPeriods: reqTotals.get(c.id) ?? 0,
+      placedPeriods: placedTotals.get(c.id) ?? 0,
+    }));
+  }, [requests, afternoonEntries, sortedClasses]);
+
+  const openNewWeekModal = () => {
+    const latest = [...weeks].sort((a, b) => b.year - a.year || b.week_number - a.week_number)[0];
+    if (latest) {
+      const [y, m, d] = latest.start_date.split("-").map(Number);
+      const nextMon = new Date(y, m - 1, d + 7);
+      setNewWeekYear(nextMon.getFullYear());
+      setNewWeekNum(latest.week_number + 1);
+      setNewWeekStart(
+        `${nextMon.getFullYear()}-${String(nextMon.getMonth() + 1).padStart(2, "0")}-${String(nextMon.getDate()).padStart(2, "0")}`,
+      );
+    }
+    setShowNewWeekModal(true);
+  };
+
+  const handleExportExcel = async () => {
+    if (!weekId) return;
+    const token = getStoredToken();
+    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1";
+    const res = await fetch(`${apiBase}/excel/export/school-weeks/${weekId}/timetable`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      setBanner({ type: "err", text: "Không xuất được file Excel." });
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tkb_tuan_${activeWeek?.week_number ?? weekId}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -422,6 +605,16 @@ export function AdminAfternoonPage() {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={openNewWeekModal}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium cursor-pointer"
+            title="Tạo tuần học mới và sao chép yêu cầu"
+          >
+            <Plus className="w-4 h-4" />
+            Tuần mới
+          </button>
 
           <select
             value={gradeFilter}
@@ -458,12 +651,65 @@ export function AdminAfternoonPage() {
           </button>
 
           <button
-            onClick={() => solveMut.mutate()}
+            type="button"
+            onClick={() => setShowStatsPanel((v) => !v)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-medium cursor-pointer ${
+              showStatsPanel
+                ? "border-indigo-500 bg-indigo-50 text-indigo-800"
+                : "border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            Theo dõi số tiết
+          </button>
+
+          {blockedSlots.length > 0 && (
+            <button
+              type="button"
+              onClick={() => unlockAllBlockedMut.mutate()}
+              disabled={unlockAllBlockedMut.isPending}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm cursor-pointer"
+              title="Mở khoá tất cả các ô đang bị đánh dấu chặn (x)"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              Mở {blockedSlots.length} ô (x)
+            </button>
+          )}
+
+          {afternoonEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => clearAfternoonMut.mutate()}
+              disabled={clearAfternoonMut.isPending}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-sm cursor-pointer"
+              title="Xoá nhanh các ô chưa khoá của buổi chiều"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              Xoá lịch mở
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={weekId === 0}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-sm font-medium cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Xuất Excel
+          </button>
+
+          <button
+            onClick={() => solveMut.mutate(afternoonEntries.length > 0)}
             disabled={solveMut.isPending || weekId === 0}
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            {solveMut.isPending ? "Đang xếp chiều..." : "Xếp tự động buổi chiều"}
+            {solveMut.isPending
+              ? "Đang xếp chiều..."
+              : afternoonEntries.length > 0
+                ? "Xếp lại phương án khác"
+                : "Xếp tự động buổi chiều"}
           </button>
         </div>
       </div>
@@ -488,6 +734,92 @@ export function AdminAfternoonPage() {
                 <li key={idx}>{item}</li>
               ))}
             </ul>
+          )}
+        </div>
+      )}
+
+      {showStatsPanel && (
+        <div className="bg-white rounded-xl border border-indigo-200 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStatsTab("teacher")}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                  statsTab === "teacher" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                Theo Giáo viên ({teacherStatsRows.length} GV có tiết chiều)
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatsTab("class")}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                  statsTab === "class" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                Theo Lớp ({classStatsRows.length} lớp)
+              </button>
+              {highlightTeacherId && (
+                <button
+                  type="button"
+                  onClick={() => setHighlightTeacherId(null)}
+                  className="px-2 py-1 rounded text-xs bg-amber-100 text-amber-900 cursor-pointer"
+                >
+                  Bỏ tô sáng GV
+                </button>
+              )}
+            </div>
+            <span className="text-xs text-slate-500">
+              Tổng tiết chiều đã xếp: <b>{afternoonEntries.length * 2}</b> tiết ({afternoonEntries.length} kíp)
+            </span>
+          </div>
+
+          {statsTab === "teacher" ? (
+            <div className="max-h-48 overflow-y-auto grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 text-xs">
+              {teacherStatsRows.map(({ teacher, totalPeriods, maxDayPeriods }) => (
+                <button
+                  key={teacher.id}
+                  type="button"
+                  onClick={() =>
+                    setHighlightTeacherId((prev) => (prev === teacher.id ? null : teacher.id))
+                  }
+                  className={`p-2 rounded-lg border text-left cursor-pointer transition ${
+                    highlightTeacherId === teacher.id
+                      ? "border-amber-500 bg-amber-50 ring-2 ring-amber-300"
+                      : "border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="font-bold text-slate-900">{teacher.code}</div>
+                  <div className="text-slate-600">
+                    {totalPeriods} tiết/tuần · tối đa {maxDayPeriods}/ngày
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="max-h-48 overflow-y-auto grid grid-cols-3 sm:grid-cols-6 md:grid-cols-9 gap-2 text-xs">
+              {classStatsRows.map(({ cls, reqPeriods, placedPeriods }) => {
+                const ok = placedPeriods >= reqPeriods;
+                return (
+                  <div
+                    key={cls.id}
+                    className={`p-2 rounded-lg border ${
+                      reqPeriods === 0
+                        ? "border-slate-200 bg-slate-50 text-slate-500"
+                        : ok
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                          : "border-amber-300 bg-amber-50 text-amber-900"
+                    }`}
+                  >
+                    <div className="font-bold">{cls.name}</div>
+                    <div>
+                      {placedPeriods}/{reqPeriods} tiết
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -598,11 +930,13 @@ export function AdminAfternoonPage() {
                         const kind = reqInfo?.kind ?? "normal";
                         const prefix = kind === "makeup" ? "Bù " : kind === "extra" ? "CĐ " : "";
                         const cellColor =
-                          kind === "makeup"
-                            ? "bg-sky-50 text-sky-900"
-                            : kind === "extra"
-                              ? "bg-violet-50 text-violet-900"
-                              : "bg-emerald-50/60 text-slate-900";
+                          highlightTeacherId === entry.teacher_id
+                            ? "bg-amber-200 text-amber-950 ring-2 ring-amber-500"
+                            : kind === "makeup"
+                              ? "bg-sky-50 text-sky-900"
+                              : kind === "extra"
+                                ? "bg-violet-50 text-violet-900"
+                                : "bg-emerald-50/60 text-slate-900";
                         return (
                           <td
                             key={`${cls.id}-${wd}-${p.id}`}
@@ -859,17 +1193,31 @@ export function AdminAfternoonPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Giáo viên</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Giáo viên ({teachersForFormSubject.length} GV dạy môn này)
+                </label>
                 <select
                   value={formTeacherId}
                   onChange={(e) => setFormTeacherId(Number(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
                 >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.code} ({t.full_name})
-                    </option>
-                  ))}
+                  {teachersForFormSubject.map((t) => {
+                    const isAssigned =
+                      editingCell &&
+                      assignments.some(
+                        (a) =>
+                          a.class_id === editingCell.cls.id &&
+                          a.subject_id === formSubjectId &&
+                          a.teacher_id === t.id,
+                      );
+                    return (
+                      <option key={t.id} value={t.id}>
+                        {t.code}
+                        {t.full_name !== t.code ? ` (${t.full_name})` : ""}
+                        {isAssigned ? " — Phân công lớp" : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div>
@@ -1018,6 +1366,81 @@ export function AdminAfternoonPage() {
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal tạo tuần mới */}
+      {showNewWeekModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Tạo tuần học mới</h3>
+              <button
+                onClick={() => setShowNewWeekModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Năm học</label>
+                <input
+                  type="number"
+                  value={newWeekYear}
+                  onChange={(e) => setNewWeekYear(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Tuần số</label>
+                <input
+                  type="number"
+                  value={newWeekNum}
+                  onChange={(e) => setNewWeekNum(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs text-slate-600 mb-1">Ngày bắt đầu (phải là Thứ 2)</label>
+                <input
+                  type="date"
+                  value={newWeekStart}
+                  onChange={(e) => setNewWeekStart(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              {weekId > 0 && (
+                <label className="col-span-2 flex items-center gap-2 text-xs text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={copyFromCurrent}
+                    onChange={(e) => setCopyFromCurrent(e.target.checked)}
+                  />
+                  <span>
+                    <Copy className="w-3.5 h-3.5 inline mr-1" />
+                    Sao chép yêu cầu buổi chiều &amp; cấu hình +3,4 từ Tuần {activeWeek?.week_number}
+                  </span>
+                </label>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowNewWeekModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="button"
+                onClick={() => createWeekMut.mutate()}
+                disabled={createWeekMut.isPending}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer"
+              >
+                {createWeekMut.isPending ? "Đang tạo..." : "Tạo tuần mới"}
+              </button>
             </div>
           </div>
         </div>
