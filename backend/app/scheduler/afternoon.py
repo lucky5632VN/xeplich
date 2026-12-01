@@ -122,15 +122,18 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
 
     unplaceable: list[int] = []
     p34_vars: list[cp_model.IntVar] = []
+    p34_by_cd: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
+    p12_makeup_by_cd: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
+    p12_non_makeup_by_cd: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
+    p12_period_ids = {p.id for p in sorted_periods if p.index_in_session == 1}
     req_by_id = {r.id: r for r in data.requests}
 
     def _slot_allowed(req_item: AfternoonRequestItem, period_index: int) -> bool:
-        if data.allow_p34_class_ids is None:
-            return True
         if period_index >= 2:
-            return req_item.class_id in data.allow_p34_class_ids and (
-                req_item.kind == "makeup" or req_item.class_id in data.allow_p34_class_ids
-            )
+            if req_item.kind != "makeup":
+                return False
+            if data.allow_p34_class_ids is not None and req_item.class_id not in data.allow_p34_class_ids:
+                return False
         return True
 
     for req in data.requests:
@@ -159,6 +162,12 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                         by_req[req.id].append((var, 2))
                         if p.index_in_session >= 2:
                             p34_vars.append(var)
+                            p34_by_cd[(req.class_id, wd)].append(var)
+                        elif p.index_in_session == 1:
+                            if req.kind == "makeup":
+                                p12_makeup_by_cd[(req.class_id, wd)].append(var)
+                            else:
+                                p12_non_makeup_by_cd[(req.class_id, wd)].append(var)
                         by_teacher_slot[(req.teacher_id, wd, p.id)].append(var)
                         by_class_slot[(req.class_id, wd, p.id)].append(var)
                         by_teacher_week[req.teacher_id].append((var, 2))
@@ -225,6 +234,16 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
     for vlist in by_class_slot.values():
         if len(vlist) > 1:
             model.Add(sum(vlist) <= 1)
+
+    # Nếu có học thêm Tiết 3,4 trên cùng (lớp, thứ) thì cả Tiết 1,2 và Tiết 3,4 đều phải là học bù (makeup)
+    for (cid, wd), p34_list in p34_by_cd.items():
+        non_makeup_p12 = p12_non_makeup_by_cd.get((cid, wd), [])
+        if non_makeup_p12:
+            model.Add(sum(p34_list) + sum(non_makeup_p12) <= 1)
+        p12_occupied = any((cid, wd, pid) in occupied_class_slots for pid in p12_period_ids)
+        if not p12_occupied:
+            makeup_p12 = p12_makeup_by_cd.get((cid, wd), [])
+            model.Add(sum(p34_list) <= sum(makeup_p12))
 
     for t_id, teacher in teachers_map.items():
         rem_w = max(0, teacher.max_periods_per_week - existing_teacher_week.get(t_id, 0))

@@ -750,3 +750,71 @@ def bulk_create_full_week_afternoon_requests(
     db.commit()
     return {"created_requests": created}
 
+
+class SyncRemainingItem(BaseModel):
+    class_id: int
+    subject_id: int
+    remaining_periods: int = Field(ge=0, le=40)
+    kind: str = Field(default="extra", pattern="^(normal|makeup|extra|review)$")
+    note: str | None = Field(default=None, max_length=255)
+
+
+class SyncRemainingRequest(BaseModel):
+    items: list[SyncRemainingItem]
+
+
+@router.post("/school-weeks/{week_id}/afternoon-requests/sync-remaining")
+def sync_remaining_afternoon_requests(
+    week_id: int,
+    payload: SyncRemainingRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Đồng bộ số tiết còn lại buổi chiều theo từng cặp (lớp, môn) sang danh sách afternoon_requests."""
+    ensure_week_exists(db, week_id)
+    created = 0
+    for item in payload.items:
+        old_rows = db.scalars(
+            select(AfternoonRequest).where(
+                AfternoonRequest.school_week_id == week_id,
+                AfternoonRequest.class_id == item.class_id,
+                AfternoonRequest.subject_id == item.subject_id,
+            )
+        ).all()
+        for r in old_rows:
+            db.delete(r)
+        db.flush()
+
+        pairs = item.remaining_periods // 2
+        rem = item.remaining_periods % 2
+        for _ in range(pairs):
+            db.add(
+                AfternoonRequest(
+                    school_week_id=week_id,
+                    class_id=item.class_id,
+                    subject_id=item.subject_id,
+                    periods=2,
+                    block_size=2,
+                    kind=item.kind,
+                    note=item.note,
+                )
+            )
+            created += 1
+        if rem > 0:
+            db.add(
+                AfternoonRequest(
+                    school_week_id=week_id,
+                    class_id=item.class_id,
+                    subject_id=item.subject_id,
+                    periods=1,
+                    block_size=1,
+                    kind=item.kind,
+                    note=item.note,
+                )
+            )
+            created += 1
+
+    db.commit()
+    return {"updated_pairs": len(payload.items), "created_requests": created}
+
+

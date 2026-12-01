@@ -92,6 +92,15 @@ export function AdminAfternoonPage() {
   const [fwIncludeP34, setFwIncludeP34] = useState<boolean>(false);
   const [fwSubjectIds, setFwSubjectIds] = useState<number[]>([]);
 
+  // Modal nhập số tiết còn lại theo Lớp / theo Giáo viên
+  const [showRemainingModal, setShowRemainingModal] = useState(false);
+  const [remTab, setRemTab] = useState<"byClass" | "byTeacher">("byClass");
+  const [remClassId, setRemClassId] = useState<number>(0);
+  const [remTeacherId, setRemTeacherId] = useState<number>(0);
+  const [remDraft, setRemDraft] = useState<
+    Record<string, { periods: number; kind: "normal" | "makeup" | "extra" | "review" }>
+  >({});
+
   const { data: weeks = [] } = useQuery({ queryKey: ["weeks"], queryFn: () => apiFetch<SchoolWeek[]>("/school-weeks") });
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
   const { data: teachers = [] } = useQuery({ queryKey: ["teachers"], queryFn: () => apiFetch<Teacher[]>("/teachers") });
@@ -393,6 +402,46 @@ export function AdminAfternoonPage() {
     setShowFullWeekModal(true);
   };
 
+  const openRemainingModal = (initialTab: "byClass" | "byTeacher" = "byClass") => {
+    const draft: Record<string, { periods: number; kind: "normal" | "makeup" | "extra" | "review" }> = {};
+    for (const r of requests) {
+      const k = `${r.class_id}-${r.subject_id}`;
+      const prev = draft[k];
+      draft[k] = {
+        periods: (prev?.periods ?? 0) + r.periods,
+        kind: (r.kind as "normal" | "makeup" | "extra" | "review") || prev?.kind || "extra",
+      };
+    }
+    setRemDraft(draft);
+    if (!remClassId && sortedClasses[0]) setRemClassId(sortedClasses[0].id);
+    if (!remTeacherId && teachers[0]) setRemTeacherId(teachers[0].id);
+    setRemTab(initialTab);
+    setShowRemainingModal(true);
+  };
+
+  const syncRemainingMut = useMutation({
+    mutationFn: async (items: Array<{ class_id: number; subject_id: number; remaining_periods: number; kind: string }>) => {
+      return apiFetch<{ updated_pairs: number; created_requests: number }>(
+        `/school-weeks/${weekId}/afternoon-requests/sync-remaining`,
+        {
+          method: "POST",
+          body: JSON.stringify({ items }),
+        }
+      );
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["afternoon-requests", weekId] });
+      setShowRemainingModal(false);
+      setBanner({
+        type: "ok",
+        text: `Đã cập nhật ${res.updated_pairs} môn (${res.created_requests} buổi yêu cầu). Bấm "Xếp tự động buổi chiều" để sắp xếp.`,
+      });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không lưu được số tiết còn lại." });
+    },
+  });
+
   const saveEntryMut = useMutation({
     mutationFn: async () => {
       if (!editingCell) return;
@@ -684,6 +733,16 @@ export function AdminAfternoonPage() {
             placeholder="Tìm lớp (vd: 12A1)..."
             className="border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm w-36"
           />
+
+          <button
+            type="button"
+            onClick={() => openRemainingModal("byClass")}
+            disabled={weekId === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-sm font-medium cursor-pointer"
+            title="Nhập nhanh số tiết còn lại buổi chiều theo từng Lớp hoặc từng Giáo viên"
+          >
+            Nhập số tiết còn lại
+          </button>
 
           <button
             type="button"
@@ -1641,6 +1700,259 @@ export function AdminAfternoonPage() {
                   : `Tạo ${fwDays * (fwIncludeP34 ? 2 : 1)} yêu cầu`}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal nhập số tiết còn lại theo Lớp / Giáo viên */}
+      {showRemainingModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-3xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">
+                Nhập số tiết còn lại buổi chiều {activeWeek ? `(Tuần ${activeWeek.week_number})` : ""}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRemainingModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+              <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs">
+                <button
+                  type="button"
+                  onClick={() => setRemTab("byClass")}
+                  className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                    remTab === "byClass" ? "bg-emerald-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  Theo Lớp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRemTab("byTeacher")}
+                  className={`px-3 py-1.5 font-semibold cursor-pointer border-l border-slate-300 ${
+                    remTab === "byTeacher" ? "bg-emerald-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  Theo Giáo viên
+                </button>
+              </div>
+
+              {remTab === "byClass" ? (
+                <select
+                  value={remClassId || sortedClasses[0]?.id || 0}
+                  onChange={(e) => setRemClassId(Number(e.target.value))}
+                  className="border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-medium"
+                >
+                  {sortedClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Lớp {c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={remTeacherId || teachers[0]?.id || 0}
+                  onChange={(e) => setRemTeacherId(Number(e.target.value))}
+                  className="border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-medium"
+                >
+                  {[...teachers]
+                    .sort((a, b) => a.full_name.localeCompare(b.full_name, "vi"))
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        GV: {t.full_name} ({t.code})
+                      </option>
+                    ))}
+                </select>
+              )}
+            </div>
+
+            {(() => {
+              const activeClsId = remClassId || sortedClasses[0]?.id || 0;
+              const activeTchId = remTeacherId || teachers[0]?.id || 0;
+              const rows =
+                remTab === "byClass"
+                  ? assignments
+                      .filter((a) => a.class_id === activeClsId)
+                      .sort((a, b) =>
+                        (subjectMap[a.subject_id]?.name ?? "").localeCompare(subjectMap[b.subject_id]?.name ?? "", "vi")
+                      )
+                  : assignments
+                      .filter((a) => a.teacher_id === activeTchId)
+                      .sort((a, b) =>
+                        (classMap[a.class_id]?.name ?? "").localeCompare(classMap[b.class_id]?.name ?? "", "vi")
+                      );
+
+              const totalPeriods = rows.reduce((sum, a) => sum + (remDraft[`${a.class_id}-${a.subject_id}`]?.periods ?? 0), 0);
+
+              const setCell = (
+                cid: number,
+                sid: number,
+                patch: Partial<{ periods: number; kind: "normal" | "makeup" | "extra" | "review" }>
+              ) => {
+                const k = `${cid}-${sid}`;
+                setRemDraft((prev) => {
+                  const cur = prev[k] ?? { periods: 0, kind: "extra" };
+                  return { ...prev, [k]: { ...cur, ...patch } };
+                });
+              };
+
+              return (
+                <>
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>
+                      Đang hiện <b>{rows.length}</b> phân công · Tổng số tiết nhập: <b className="text-emerald-700">{totalPeriods} tiết</b> ({Math.floor(totalPeriods / 2)} buổi 2 tiết)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRemDraft((prev) => {
+                          const next = { ...prev };
+                          for (const a of rows) {
+                            const k = `${a.class_id}-${a.subject_id}`;
+                            next[k] = { periods: 0, kind: next[k]?.kind ?? "extra" };
+                          }
+                          return next;
+                        });
+                      }}
+                      className="text-red-600 hover:underline cursor-pointer"
+                    >
+                      Đặt tất cả về 0
+                    </button>
+                  </div>
+
+                  <div className="overflow-y-auto flex-1 border border-slate-200 rounded-lg">
+                    {rows.length === 0 ? (
+                      <div className="p-6 text-center text-sm text-slate-400">
+                        Chưa có phân công giảng dạy nào cho lựa chọn này.
+                      </div>
+                    ) : (
+                      <table className="w-full text-xs border-collapse">
+                        <thead className="bg-slate-50 text-slate-700 sticky top-0">
+                          <tr>
+                            <th className="text-left px-3 py-2 border-b border-slate-200">
+                              {remTab === "byClass" ? "Môn học" : "Lớp"}
+                            </th>
+                            <th className="text-left px-3 py-2 border-b border-slate-200">
+                              {remTab === "byClass" ? "Giáo viên phụ trách" : "Môn học"}
+                            </th>
+                            <th className="text-center px-3 py-2 border-b border-slate-200">Số tiết còn lại</th>
+                            <th className="text-center px-3 py-2 border-b border-slate-200">Loại lịch</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {rows.map((a) => {
+                            const k = `${a.class_id}-${a.subject_id}`;
+                            const val = remDraft[k] ?? { periods: 0, kind: "extra" };
+                            return (
+                              <tr key={a.id} className={val.periods > 0 ? "bg-emerald-50/40" : ""}>
+                                <td className="px-3 py-2 font-semibold text-slate-900">
+                                  {remTab === "byClass"
+                                    ? subjectMap[a.subject_id]?.name ?? `Môn #${a.subject_id}`
+                                    : classMap[a.class_id]?.name ?? `Lớp #${a.class_id}`}
+                                </td>
+                                <td className="px-3 py-2 text-slate-700">
+                                  {remTab === "byClass"
+                                    ? teacherMap[a.teacher_id]?.full_name ?? `GV #${a.teacher_id}`
+                                    : subjectMap[a.subject_id]?.name ?? `Môn #${a.subject_id}`}
+                                </td>
+                                <td className="px-3 py-2 text-center">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCell(a.class_id, a.subject_id, { periods: Math.max(0, val.periods - 2) })
+                                      }
+                                      className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+                                    >
+                                      -2
+                                    </button>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={40}
+                                      value={val.periods}
+                                      onChange={(e) =>
+                                        setCell(a.class_id, a.subject_id, {
+                                          periods: Math.max(0, Math.min(40, Number(e.target.value) || 0)),
+                                        })
+                                      }
+                                      className="w-14 text-center border border-slate-300 rounded px-1.5 py-0.5 font-semibold"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCell(a.class_id, a.subject_id, { periods: Math.min(40, val.periods + 2) })
+                                      }
+                                      className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+                                    >
+                                      +2
+                                    </button>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 text-center">
+                                  <select
+                                    value={val.kind}
+                                    onChange={(e) =>
+                                      setCell(a.class_id, a.subject_id, {
+                                        kind: e.target.value as "normal" | "makeup" | "extra" | "review",
+                                      })
+                                    }
+                                    className="border border-slate-300 rounded px-2 py-1 text-xs"
+                                  >
+                                    <option value="extra">Học thêm / CĐ</option>
+                                    <option value="normal">Thường / Ôn thi</option>
+                                    <option value="review">Ôn thi TN</option>
+                                    <option value="makeup">Học bù</option>
+                                  </select>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-500">
+                    <span>Lưu ý: Nếu lớp có học thêm Tiết 3,4 cùng ngày thì cả Tiết 1,2 và Tiết 3,4 đều phải là Học bù.</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowRemainingModal(false)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm text-slate-700 cursor-pointer"
+                      >
+                        Huỷ
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncRemainingMut.isPending || rows.length === 0}
+                        onClick={() => {
+                          const items = rows.map((a) => {
+                            const cur = remDraft[`${a.class_id}-${a.subject_id}`] ?? { periods: 0, kind: "extra" };
+                            return {
+                              class_id: a.class_id,
+                              subject_id: a.subject_id,
+                              remaining_periods: cur.periods,
+                              kind: cur.kind,
+                            };
+                          });
+                          syncRemainingMut.mutate(items);
+                        }}
+                        className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+                      >
+                        {syncRemainingMut.isPending ? "Đang lưu..." : "Lưu số tiết tuần này"}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
