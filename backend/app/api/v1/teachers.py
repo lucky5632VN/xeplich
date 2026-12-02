@@ -1,3 +1,6 @@
+import re
+import unicodedata
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -31,6 +34,110 @@ def list_pending_unavailability(
             .where(TeacherUnavailability.status == "pending")
             .order_by(TeacherUnavailability.teacher_id, TeacherUnavailability.weekday)
         ).all()
+    )
+
+
+class TeacherAccountItem(BaseModel):
+    teacher_id: int
+    username: str
+
+
+@router.get("/accounts", response_model=list[TeacherAccountItem])
+def list_teacher_accounts(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[TeacherAccountItem]:
+    """Liệt kê các tài khoản đăng nhập đã gắn với giáo viên."""
+    rows = db.scalars(
+        select(User).where(User.role == "teacher", User.teacher_id.is_not(None))
+    ).all()
+    return [TeacherAccountItem(teacher_id=u.teacher_id, username=u.username) for u in rows if u.teacher_id is not None]
+
+
+def _normalize_username(raw: str, fallback_id: int) -> str:
+    s = raw.replace("đ", "d").replace("Đ", "D")
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").lower()
+    s = re.sub(r"[^a-z0-9]+", "", s)
+    return s or f"gv{fallback_id}"
+
+
+class BulkTeacherAccountsRequest(BaseModel):
+    default_password: str = Field(..., min_length=4, max_length=128)
+    cleanup_orphan_teacher_users: bool = True
+
+
+class BulkCreatedAccountItem(BaseModel):
+    teacher_id: int
+    code: str
+    full_name: str
+    username: str
+
+
+class BulkTeacherAccountsResponse(BaseModel):
+    created_count: int
+    cleaned_orphans: int
+    accounts: list[BulkCreatedAccountItem]
+
+
+@router.post("/bulk-accounts", response_model=BulkTeacherAccountsResponse)
+def bulk_create_teacher_accounts(
+    payload: BulkTeacherAccountsRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> BulkTeacherAccountsResponse:
+    """Cấp tài khoản đăng nhập hàng loạt cho toàn bộ giáo viên chưa có tài khoản."""
+    cleaned_orphans = 0
+    if payload.cleanup_orphan_teacher_users:
+        orphans = db.scalars(
+            select(User).where(User.role == "teacher", User.teacher_id.is_(None))
+        ).all()
+        for o in orphans:
+            db.delete(o)
+            cleaned_orphans += 1
+        db.flush()
+
+    existing_teacher_ids = {
+        u.teacher_id
+        for u in db.scalars(select(User).where(User.teacher_id.is_not(None))).all()
+        if u.teacher_id is not None
+    }
+    used_usernames = {u.username.lower() for u in db.scalars(select(User)).all()}
+    pwd_hash = hash_password(payload.default_password)
+
+    created: list[BulkCreatedAccountItem] = []
+    for t in db.scalars(select(Teacher).order_by(Teacher.id)).all():
+        if t.id in existing_teacher_ids:
+            continue
+        base = _normalize_username(t.code, t.id)
+        uname = base
+        suffix = 2
+        while uname.lower() in used_usernames:
+            uname = f"{base}{suffix}"
+            suffix += 1
+        used_usernames.add(uname.lower())
+        db.add(
+            User(
+                username=uname,
+                password_hash=pwd_hash,
+                role="teacher",
+                teacher_id=t.id,
+                is_active=True,
+            )
+        )
+        created.append(
+            BulkCreatedAccountItem(
+                teacher_id=t.id,
+                code=t.code,
+                full_name=t.full_name,
+                username=uname,
+            )
+        )
+
+    db.commit()
+    return BulkTeacherAccountsResponse(
+        created_count=len(created),
+        cleaned_orphans=cleaned_orphans,
+        accounts=created,
     )
 
 

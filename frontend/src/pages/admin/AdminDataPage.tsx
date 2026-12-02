@@ -98,6 +98,21 @@ export function AdminDataPage() {
   // Cấu hình buổi chiều & sao lưu
   const [p34CfgWeekId, setP34CfgWeekId] = useState<number>(0);
 
+  // Cấp tài khoản hàng loạt cho GV
+  const [showBulkAcctModal, setShowBulkAcctModal] = useState(false);
+  const [bulkDefaultPwd, setBulkDefaultPwd] = useState("123456");
+  const [bulkCleanupOrphans, setBulkCleanupOrphans] = useState(true);
+  const [bulkAcctResult, setBulkAcctResult] = useState<{
+    created_count: number;
+    cleaned_orphans: number;
+    accounts: Array<{ teacher_id: number; code: string; full_name: string; username: string }>;
+  } | null>(null);
+
+  const { data: teacherAccounts = [] } = useQuery({
+    queryKey: ["teacher-accounts"],
+    queryFn: () => apiFetch<Array<{ teacher_id: number; username: string }>>("/teachers/accounts"),
+  });
+
   const { data: sessionWeekdays = [] } = useQuery({
     queryKey: ["session-weekdays"],
     queryFn: () => apiFetch<Array<{ id: number; session_id: number; weekday: number; is_active: boolean }>>("/session-weekdays"),
@@ -200,8 +215,33 @@ export function AdminDataPage() {
       }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ["teacher-account", editingTeacher?.id] });
+      void qc.invalidateQueries({ queryKey: ["teacher-accounts"] });
       setAcctPassword("");
       notify("ok", `Đã cập nhật tài khoản '${res.username}' cho giáo viên.`);
+    },
+    onError: handleErr,
+  });
+
+  const bulkCreateAccountsMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{
+        created_count: number;
+        cleaned_orphans: number;
+        accounts: Array<{ teacher_id: number; code: string; full_name: string; username: string }>;
+      }>("/teachers/bulk-accounts", {
+        method: "POST",
+        body: JSON.stringify({
+          default_password: bulkDefaultPwd,
+          cleanup_orphan_teacher_users: bulkCleanupOrphans,
+        }),
+      }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["teacher-accounts"] });
+      setBulkAcctResult(res);
+      notify(
+        "ok",
+        `Đã cấp ${res.created_count} tài khoản GV mới${res.cleaned_orphans > 0 ? ` và dọn ${res.cleaned_orphans} TK mẫu cũ` : ""}.`,
+      );
     },
     onError: handleErr,
   });
@@ -550,6 +590,7 @@ export function AdminDataPage() {
   const teacherMap = Object.fromEntries(teachers.map((t) => [t.id, t]));
   const subjectMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
   const classMap = Object.fromEntries(classes.map((c) => [c.id, c]));
+  const accountByTeacherId = Object.fromEntries(teacherAccounts.map((a) => [a.teacher_id, a.username]));
 
   const getTeachersForSubject = (subjectId: number) => {
     if (!subjectId) return teachers;
@@ -720,6 +761,16 @@ export function AdminDataPage() {
               <option value="active">Đang dạy</option>
               <option value="inactive">Tạm nghỉ / Ngừng dạy</option>
             </select>
+            <button
+              type="button"
+              onClick={() => {
+                setBulkAcctResult(null);
+                setShowBulkAcctModal(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              Cấp TK hàng loạt ({teachers.filter((t) => !accountByTeacherId[t.id]).length} GV chưa có)
+            </button>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
@@ -775,6 +826,13 @@ export function AdminDataPage() {
                       <span className={`px-2 py-0.5 rounded text-xs ${t.is_active ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>
                         {t.is_active ? "Đang dạy" : "Tạm nghỉ / Ngừng dạy"}
                       </span>
+                      <div className="text-[11px] mt-0.5">
+                        {accountByTeacherId[t.id] ? (
+                          <span className="text-slate-600">TK: <b>{accountByTeacherId[t.id]}</b></span>
+                        ) : (
+                          <span className="text-slate-400">Chưa có TK</span>
+                        )}
+                      </div>
                     </td>
                     <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
@@ -2115,6 +2173,118 @@ export function AdminDataPage() {
                 Lưu tuần học
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal cấp tài khoản hàng loạt cho GV */}
+      {showBulkAcctModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Cấp tài khoản đăng nhập hàng loạt cho GV</h3>
+              <button type="button" onClick={() => setShowBulkAcctModal(false)} className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer">
+                Đóng
+              </button>
+            </div>
+
+            {!bulkAcctResult ? (
+              <div className="space-y-3 text-sm">
+                <p className="text-xs text-slate-600">
+                  Hệ thống sẽ tự động tạo tên đăng nhập không dấu theo <b>Mã GV</b> (VD: <code>Thúy</code> → <code>thuy</code>) cho toàn bộ{" "}
+                  <b>{teachers.filter((t) => !accountByTeacherId[t.id]).length}</b> giáo viên chưa có tài khoản.
+                </p>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Mật khẩu mặc định ban đầu (tối thiểu 4 ký tự)</label>
+                  <input
+                    type="text"
+                    value={bulkDefaultPwd}
+                    onChange={(e) => setBulkDefaultPwd(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkCleanupOrphans}
+                    onChange={(e) => setBulkCleanupOrphans(e.target.checked)}
+                  />
+                  <span>Dọn các tài khoản mẫu cũ không gắn với GV nào (gv01..gv10)</span>
+                </label>
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button type="button" onClick={() => setShowBulkAcctModal(false)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                    Huỷ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDefaultPwd.length < 4 || bulkCreateAccountsMut.isPending}
+                    onClick={() => bulkCreateAccountsMut.mutate()}
+                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+                  >
+                    {bulkCreateAccountsMut.isPending ? "Đang cấp..." : "Xác nhận cấp tài khoản"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 flex-1 flex flex-col min-h-0">
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                  Đã tạo <b>{bulkAcctResult.created_count}</b> tài khoản mới (mật khẩu ban đầu: <b>{bulkDefaultPwd}</b>)
+                  {bulkAcctResult.cleaned_orphans > 0 ? ` và đã dọn ${bulkAcctResult.cleaned_orphans} TK mẫu cũ` : ""}.
+                </div>
+                {bulkAcctResult.accounts.length > 0 && (
+                  <div className="overflow-y-auto flex-1 border border-slate-200 rounded-lg max-h-60">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 sticky top-0">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Mã GV</th>
+                          <th className="px-2.5 py-1.5">Họ tên</th>
+                          <th className="px-2.5 py-1.5">Tên đăng nhập</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {bulkAcctResult.accounts.map((a) => (
+                          <tr key={a.teacher_id}>
+                            <td className="px-2.5 py-1.5 font-medium">{a.code}</td>
+                            <td className="px-2.5 py-1.5">{a.full_name}</td>
+                            <td className="px-2.5 py-1.5 font-semibold text-blue-700">{a.username}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="flex justify-between gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csv = [
+                        "\uFEFFMa_GV,Ho_ten,Ten_dang_nhap,Mat_khau_mac_dinh",
+                        ...bulkAcctResult.accounts.map(
+                          (a) => `"${a.code}","${a.full_name}","${a.username}","${bulkDefaultPwd}"`,
+                        ),
+                      ].join("\n");
+                      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                      const url = URL.createObjectURL(blob);
+                      const link = document.createElement("a");
+                      link.href = url;
+                      link.download = "tai-khoan-giao-vien.csv";
+                      link.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                  >
+                    Tải danh sách (.csv)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkAcctModal(false)}
+                    className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

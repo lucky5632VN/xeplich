@@ -97,4 +97,41 @@ def test_teacher_change_password_and_preferences_and_unavail_isolation(tmp_path:
         r_cross = client.get(f"/api/v1/teachers/{t2.id}/unavailability", headers=headers)
         assert r_cross.status_code == 403
 
+        # 5. Admin cấp TK hàng loạt (dọn orphan + tạo TK cho t2)
+        with TestingSession() as db_adm:
+            adm = User(
+                username="admin_portal_test",
+                password_hash=hash_password("admin1234"),
+                role="admin",
+                teacher_id=None,
+                is_active=True,
+            )
+            orphan = User(
+                username="gv_orphan_old",
+                password_hash=hash_password("pass1234"),
+                role="teacher",
+                teacher_id=None,
+                is_active=True,
+            )
+            db_adm.add_all([adm, orphan])
+            db_adm.commit()
+            adm_token = create_access_token(subject=str(adm.id), role=adm.role)
+
+        adm_headers = {"Authorization": f"Bearer {adm_token}"}
+        r_bulk = client.post(
+            "/api/v1/teachers/bulk-accounts",
+            json={"default_password": "gv1234", "cleanup_orphan_teacher_users": True},
+            headers=adm_headers,
+        )
+        assert r_bulk.status_code == 200
+        body = r_bulk.json()
+        assert body["cleaned_orphans"] == 1
+        assert body["created_count"] == 1
+        assert body["accounts"][0]["teacher_id"] == t2.id
+        assert body["accounts"][0]["username"] == "testgv2"
+
+        r_accts = client.get("/api/v1/teachers/accounts", headers=adm_headers)
+        assert r_accts.status_code == 200
+        assert len(r_accts.json()) == 2
+
     engine.dispose()
