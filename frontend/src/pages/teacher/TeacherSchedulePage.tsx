@@ -1,37 +1,50 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "../../api/client";
+import { ApiError, apiFetch } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import type {
+  AfternoonRequest,
+  Assignment,
   Period,
-  Room,
   ScheduleSession,
   SchoolClass,
+  SchoolEvent,
   SchoolWeek,
   Subject,
   SystemSettings,
+  Teacher,
   TeacherStats,
   TimetableEntry,
   Unavailability,
 } from "../../types";
 import { formatWeekday } from "../../utils/dateUtils";
 
+const KIND_BADGE: Record<string, { label: string; cls: string }> = {
+  makeup: { label: "Bù CT", cls: "bg-sky-100 text-sky-800" },
+  extra: { label: "Hỗ trợ CĐ", cls: "bg-violet-100 text-violet-800" },
+  review: { label: "Ôn thi TN", cls: "bg-amber-100 text-amber-800" },
+  normal: { label: "Thường", cls: "bg-emerald-100 text-emerald-800" },
+};
+
 export function TeacherSchedulePage() {
   const { user } = useAuth();
   const qc = useQueryClient();
   const [selectedWeekId, setSelectedWeekId] = useState<number>(0);
-  const [sessionFilter, setSessionFilter] = useState<"all" | "1" | "2">("all");
+  const [sessionFilter, setSessionFilter] = useState<"all" | "1" | "2">("2");
   const [unavailWeekday, setUnavailWeekday] = useState<number>(2);
   const [unavailPeriodId, setUnavailPeriodId] = useState<string>("");
   const [unavailWeekId, setUnavailWeekId] = useState<number>(0); // 0 = mọi tuần
   const [unavailReason, setUnavailReason] = useState<string>("");
+  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [showPwdModal, setShowPwdModal] = useState(false);
+  const [curPwd, setCurPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
 
   const { data: weeks = [] } = useQuery({ queryKey: ["weeks"], queryFn: () => apiFetch<SchoolWeek[]>("/school-weeks") });
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
   const { data: subjects = [] } = useQuery({ queryKey: ["subjects"], queryFn: () => apiFetch<Subject[]>("/subjects") });
   const { data: sessions = [] } = useQuery({ queryKey: ["sessions"], queryFn: () => apiFetch<ScheduleSession[]>("/sessions") });
   const { data: periods = [] } = useQuery({ queryKey: ["periods"], queryFn: () => apiFetch<Period[]>("/periods") });
-  const { data: rooms = [] } = useQuery({ queryKey: ["rooms"], queryFn: () => apiFetch<Room[]>("/rooms") });
   const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: () => apiFetch<SystemSettings>("/settings") });
 
   const weekId = selectedWeekId || weeks[0]?.id || 0;
@@ -66,6 +79,30 @@ export function TeacherSchedulePage() {
     enabled: user?.teacher_id != null,
   });
 
+  const { data: myProfile } = useQuery({
+    queryKey: ["my-teacher-profile", user?.teacher_id],
+    queryFn: () => apiFetch<Teacher>(`/teachers/${user!.teacher_id}`),
+    enabled: user?.teacher_id != null,
+  });
+
+  const { data: myAssignments = [] } = useQuery({
+    queryKey: ["my-assignments", user?.teacher_id],
+    queryFn: () => apiFetch<Assignment[]>(`/assignments?teacher_id=${user!.teacher_id}`),
+    enabled: user?.teacher_id != null,
+  });
+
+  const { data: schoolEvents = [] } = useQuery({
+    queryKey: ["school-events", weekId],
+    queryFn: () => apiFetch<SchoolEvent[]>(`/school-events?school_week_id=${weekId}`),
+    enabled: weekId > 0,
+  });
+
+  const { data: afternoonRequests = [] } = useQuery({
+    queryKey: ["afternoon-requests", weekId],
+    queryFn: () => apiFetch<AfternoonRequest[]>(`/school-weeks/${weekId}/afternoon-requests`),
+    enabled: weekId > 0,
+  });
+
   const addUnavail = useMutation({
     mutationFn: () => {
       const isSession = unavailPeriodId.startsWith("session:");
@@ -85,12 +122,50 @@ export function TeacherSchedulePage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["my-unavail", user?.teacher_id] });
       setUnavailReason("");
+      setMsg({ type: "ok", text: "Đã gửi khai báo lịch bận." });
     },
+    onError: (e: unknown) => setMsg({ type: "err", text: e instanceof ApiError ? e.message : "Không gửi được lịch bận." }),
+  });
+
+  const deleteUnavailMut = useMutation({
+    mutationFn: (unavailId: number) =>
+      apiFetch(`/teachers/${user!.teacher_id}/unavailability/${unavailId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["my-unavail", user?.teacher_id] });
+      setMsg({ type: "ok", text: "Đã xoá lịch bận." });
+    },
+  });
+
+  const updatePrefsMut = useMutation({
+    mutationFn: (prefs: { avoid_first_period: boolean; avoid_morning_last_and_afternoon_first: boolean }) =>
+      apiFetch<Teacher>("/teachers/me/preferences", {
+        method: "PATCH",
+        body: JSON.stringify(prefs),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["my-teacher-profile", user?.teacher_id] });
+      setMsg({ type: "ok", text: "Đã cập nhật nguyện vọng xếp lịch." });
+    },
+    onError: (e: unknown) => setMsg({ type: "err", text: e instanceof ApiError ? e.message : "Không cập nhật được nguyện vọng." }),
+  });
+
+  const changePwdMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ message: string }>("/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: curPwd, new_password: newPwd }),
+      }),
+    onSuccess: (res) => {
+      setShowPwdModal(false);
+      setCurPwd("");
+      setNewPwd("");
+      setMsg({ type: "ok", text: res.message || "Đã đổi mật khẩu thành công." });
+    },
+    onError: (e: unknown) => setMsg({ type: "err", text: e instanceof ApiError ? e.message : "Không đổi được mật khẩu." }),
   });
 
   const classMap = useMemo(() => Object.fromEntries(classes.map((c) => [c.id, c])), [classes]);
   const subjectMap = useMemo(() => Object.fromEntries(subjects.map((s) => [s.id, s])), [subjects]);
-  const roomMap = useMemo(() => Object.fromEntries(rooms.map((r) => [r.id, r])), [rooms]);
   const sessionMap = useMemo(() => Object.fromEntries(sessions.map((s) => [s.id, s])), [sessions]);
   const periodMap = useMemo(() => Object.fromEntries(periods.map((p) => [p.id, p])), [periods]);
 
@@ -102,12 +177,60 @@ export function TeacherSchedulePage() {
   });
 
   const lookup = useMemo(() => {
-    const m = new Map<string, TimetableEntry>();
+    const m = new Map<string, TimetableEntry[]>();
     for (const e of entries) {
-      m.set(`${e.weekday}-${e.period_id}`, e);
+      const k = `${e.weekday}-${e.period_id}`;
+      const list = m.get(k) ?? [];
+      list.push(e);
+      m.set(k, list);
     }
     return m;
   }, [entries]);
+
+  const schoolEventMap = useMemo(() => {
+    const m = new Map<string, SchoolEvent>();
+    for (const ev of schoolEvents) {
+      if (ev.scope === "school") m.set(`${ev.weekday}-${ev.period_id}`, ev);
+    }
+    return m;
+  }, [schoolEvents]);
+
+  const reqKindLookup = useMemo(() => {
+    const m = new Map<string, AfternoonRequest>();
+    for (const r of afternoonRequests) {
+      m.set(`${r.class_id}-${r.subject_id}`, r);
+    }
+    return m;
+  }, [afternoonRequests]);
+
+  const myProgressRows = useMemo(() => {
+    const myPairs = new Set(myAssignments.map((a) => `${a.class_id}-${a.subject_id}`));
+    const reqByPair = new Map<string, { class_id: number; subject_id: number; reqPeriods: number; kind: string }>();
+    for (const r of afternoonRequests) {
+      const k = `${r.class_id}-${r.subject_id}`;
+      if (!myPairs.has(k)) continue;
+      const cur = reqByPair.get(k) ?? { class_id: r.class_id, subject_id: r.subject_id, reqPeriods: 0, kind: r.kind };
+      cur.reqPeriods += r.periods;
+      reqByPair.set(k, cur);
+    }
+    const placedByPair = new Map<string, number>();
+    for (const e of entries) {
+      const p = periodMap[e.period_id];
+      const s = p ? sessionMap[p.session_id] : null;
+      if (s?.order_index !== 2) continue;
+      const k = `${e.class_id}-${e.subject_id}`;
+      placedByPair.set(k, (placedByPair.get(k) ?? 0) + (p?.block_size ?? 2));
+      if (!reqByPair.has(k)) {
+        reqByPair.set(k, { class_id: e.class_id, subject_id: e.subject_id, reqPeriods: 0, kind: "normal" });
+      }
+    }
+    return Array.from(reqByPair.values())
+      .map((item) => ({
+        ...item,
+        placedPeriods: placedByPair.get(`${item.class_id}-${item.subject_id}`) ?? 0,
+      }))
+      .sort((a, b) => (classMap[a.class_id]?.name ?? "").localeCompare(classMap[b.class_id]?.name ?? "", "vi"));
+  }, [myAssignments, afternoonRequests, entries, periodMap, sessionMap, classMap]);
 
   const prevLookup = useMemo(() => {
     const m = new Map<string, TimetableEntry>();
@@ -119,7 +242,45 @@ export function TeacherSchedulePage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-bold text-slate-900">Lịch dạy & Thống kê của tôi</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Lịch dạy &amp; Thống kê của tôi</h1>
+          {myProfile && (
+            <div className="text-xs text-slate-500 mt-0.5">
+              GV: <b className="text-slate-800">{myProfile.full_name}</b> ({myProfile.code}) · Định mức tuần:{" "}
+              <b className="text-blue-700">
+                {Math.max(0, myProfile.max_periods_per_week - (myProfile.reduction_periods ?? 0))} tiết
+              </b>
+              {(myProfile.reduction_periods ?? 0) > 0 && (
+                <span>
+                  {" "}
+                  (gốc {myProfile.max_periods_per_week}, giảm {myProfile.reduction_periods}
+                  {myProfile.concurrent_role ? ` · ${myProfile.concurrent_role}` : ""})
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowPwdModal(true)}
+          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+        >
+          Đổi mật khẩu
+        </button>
+      </div>
+
+      {msg && (
+        <div
+          className={`p-3 rounded-lg text-sm border ${
+            msg.type === "ok"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-700"
+          }`}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {stats && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -187,35 +348,69 @@ export function TeacherSchedulePage() {
                     </td>
                   )}
                   <td className="p-2.5">
-                    Tiết {period.index_in_session}
+                    {sess.order_index === 2
+                      ? period.index_in_session === 1
+                        ? "Tiết 1,2"
+                        : period.index_in_session === 2
+                          ? "Tiết 3,4"
+                          : `Tiết ${period.index_in_session}`
+                      : `Tiết ${period.index_in_session}`}
                     <div className="text-xs text-slate-400">
                       {period.start_time?.slice(0, 5)} - {period.end_time?.slice(0, 5)}
                     </div>
                   </td>
                   {weekdays.map((wd) => {
-                    const e = lookup.get(`${wd}-${period.id}`);
+                    const cellEntries = lookup.get(`${wd}-${period.id}`) ?? [];
+                    const ev = schoolEventMap.get(`${wd}-${period.id}`);
+                    if (ev && cellEntries.length === 0) {
+                      const hasTitle = Boolean(ev.title?.trim());
+                      return (
+                        <td
+                          key={wd}
+                          className={`p-2 border-l border-slate-200 text-center text-xs ${
+                            hasTitle ? "bg-amber-50 text-amber-800 font-medium" : "bg-white"
+                          }`}
+                        >
+                          {hasTitle ? ev.title : ""}
+                        </td>
+                      );
+                    }
+                    const e = cellEntries[0];
                     const prevE = prevWeekId > 0 ? prevLookup.get(`${wd}-${period.id}`) : undefined;
                     const isChanged =
                       Boolean(e) &&
                       prevWeekId > 0 &&
                       (!prevE || prevE.class_id !== e!.class_id || prevE.subject_id !== e!.subject_id);
+                    const reqInfo = e ? reqKindLookup.get(`${e.class_id}-${e.subject_id}`) : undefined;
+                    const badge = reqInfo ? KIND_BADGE[reqInfo.kind] : undefined;
                     return (
                       <td
                         key={wd}
                         className={`p-2 border-l border-slate-200 ${isChanged ? "bg-amber-50/70 ring-1 ring-inset ring-amber-300" : ""}`}
                       >
-                        {e ? (
-                          <div>
+                        {cellEntries.length > 0 ? (
+                          <div className="space-y-0.5">
                             <div className="flex items-center gap-1 flex-wrap">
                               <span className="font-semibold text-slate-900">{subjectMap[e.subject_id]?.name}</span>
+                              {badge && (
+                                <span className={`px-1 py-0.2 rounded text-[10px] font-semibold ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              )}
+                              {cellEntries.length > 1 && (
+                                <span className="px-1 py-0.2 rounded bg-violet-100 text-violet-800 text-[10px] font-semibold">
+                                  Ghép {cellEntries.length} lớp
+                                </span>
+                              )}
                               {isChanged && (
                                 <span className="px-1 py-0.2 rounded bg-amber-500 text-white text-[10px] font-semibold">
                                   Mới / Đổi
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-slate-600">Lớp {classMap[e.class_id]?.name}</div>
-                            {e.room_id && <div className="text-xs text-blue-600">{roomMap[e.room_id]?.name}</div>}
+                            <div className="text-xs text-slate-600">
+                              Lớp {cellEntries.map((ce) => classMap[ce.class_id]?.name).filter(Boolean).join(", ")}
+                            </div>
                           </div>
                         ) : (
                           <span className="text-xs text-slate-300">--</span>
@@ -338,12 +533,138 @@ export function TeacherSchedulePage() {
                       </span>
                       {formatWeekday(u.weekday)} — {scopeText} ({u.reason || "Không có lý do"})
                     </span>
-                    <span className="text-xs px-2 py-0.5 rounded bg-slate-100">{u.status}</span>
+                    <span className="flex items-center gap-2">
+                      <span className="text-xs px-2 py-0.5 rounded bg-slate-100">{u.status}</span>
+                      <button
+                        type="button"
+                        onClick={() => deleteUnavailMut.mutate(u.id)}
+                        className="text-xs text-red-600 hover:underline cursor-pointer"
+                      >
+                        Xoá
+                      </button>
+                    </span>
                   </li>
                 );
               })}
             </ul>
           )}
+        </div>
+      )}
+
+      {/* Tiến độ dạy chiều theo Lớp & Nguyện vọng cá nhân */}
+      {user?.teacher_id && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
+            <h2 className="font-semibold text-slate-900">Tiến độ dạy chiều theo Lớp (Tuần đang xem)</h2>
+            {myProgressRows.length === 0 ? (
+              <div className="text-sm text-slate-400">Chưa có yêu cầu / tiết dạy chiều nào trong tuần này.</div>
+            ) : (
+              <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="bg-slate-50 text-slate-700">
+                    <tr>
+                      <th className="px-3 py-2 border-b border-slate-200">Lớp</th>
+                      <th className="px-3 py-2 border-b border-slate-200">Môn</th>
+                      <th className="px-3 py-2 border-b border-slate-200 text-right">Đã xếp / Yêu cầu</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {myProgressRows.map((row) => (
+                      <tr key={`${row.class_id}-${row.subject_id}`}>
+                        <td className="px-3 py-2 font-semibold">{classMap[row.class_id]?.name}</td>
+                        <td className="px-3 py-2">{subjectMap[row.subject_id]?.name}</td>
+                        <td className="px-3 py-2 text-right font-medium">
+                          <span className={row.placedPeriods >= row.reqPeriods ? "text-emerald-700" : "text-amber-700"}>
+                            {row.placedPeriods} / {row.reqPeriods} tiết
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {myProfile && (
+            <div className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
+              <h2 className="font-semibold text-slate-900">Nguyện vọng xếp lịch cá nhân</h2>
+              <p className="text-xs text-slate-500">
+                Hệ thống sẽ ưu tiên sắp xếp theo nguyện vọng này khi chạy xếp lịch tự động.
+              </p>
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(myProfile.avoid_first_period)}
+                  onChange={(e) =>
+                    updatePrefsMut.mutate({
+                      avoid_first_period: e.target.checked,
+                      avoid_morning_last_and_afternoon_first: Boolean(myProfile.avoid_morning_last_and_afternoon_first),
+                    })
+                  }
+                />
+                <span>Hạn chế xếp Tiết 1 sáng (nhà xa)</span>
+              </label>
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(myProfile.avoid_morning_last_and_afternoon_first)}
+                  onChange={(e) =>
+                    updatePrefsMut.mutate({
+                      avoid_first_period: Boolean(myProfile.avoid_first_period),
+                      avoid_morning_last_and_afternoon_first: e.target.checked,
+                    })
+                  }
+                />
+                <span>Tránh xếp Tiết cuối sáng + Tiết 1,2 chiều cùng ngày</span>
+              </label>
+            </div>
+          )}
+        </div>
+      )}
+
+      {showPwdModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+            <h3 className="font-bold text-slate-900">Đổi mật khẩu đăng nhập</h3>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Mật khẩu hiện tại</label>
+                <input
+                  type="password"
+                  value={curPwd}
+                  onChange={(e) => setCurPwd(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Mật khẩu mới (tối thiểu 4 ký tự)</label>
+                <input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowPwdModal(false)}
+                className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="button"
+                disabled={!curPwd || newPwd.length < 4 || changePwdMut.isPending}
+                onClick={() => changePwdMut.mutate()}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium disabled:opacity-50 cursor-pointer"
+              >
+                Lưu mật khẩu
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

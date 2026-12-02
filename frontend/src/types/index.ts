@@ -70,6 +70,7 @@ export interface Period {
   id: number;
   session_id: number;
   index_in_session: number;
+  block_size?: number;
   start_time: string | null;
   end_time: string | null;
 }

@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.core.rate_limit import login_rate_limiter
-from app.core.security import DUMMY_PASSWORD_HASH, create_access_token, verify_password
+from app.core.security import DUMMY_PASSWORD_HASH, create_access_token, hash_password, verify_password
 from app.models.user import User
 from app.schemas.auth import LoginRequest, TokenResponse, UserMeResponse
 
@@ -68,4 +69,26 @@ def login(
 def read_current_user(current_user: User = Depends(get_current_user)) -> UserMeResponse:
     """Trả về thông tin tài khoản đang đăng nhập."""
     return UserMeResponse.model_validate(current_user)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=4, max_length=128)
+
+
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Đổi mật khẩu cho tài khoản đang đăng nhập."""
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mật khẩu hiện tại không đúng.",
+        )
+    current_user.password_hash = hash_password(payload.new_password)
+    db.commit()
+    return {"status": "ok", "message": "Đã đổi mật khẩu thành công."}
 

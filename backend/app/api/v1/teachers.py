@@ -34,6 +34,30 @@ def list_pending_unavailability(
     )
 
 
+class TeacherPreferencesUpdate(BaseModel):
+    avoid_first_period: bool
+    avoid_morning_last_and_afternoon_first: bool
+
+
+@router.patch("/me/preferences", response_model=TeacherResponse)
+def update_my_preferences(
+    payload: TeacherPreferencesUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Teacher:
+    """Giáo viên tự cập nhật nguyện vọng xếp lịch nhẹ của chính mình."""
+    if current_user.teacher_id is None:
+        raise HTTPException(status_code=403, detail="Tài khoản chưa gắn với giáo viên nào.")
+    teacher = db.get(Teacher, current_user.teacher_id)
+    if teacher is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ giáo viên.")
+    teacher.avoid_first_period = payload.avoid_first_period
+    teacher.avoid_morning_last_and_afternoon_first = payload.avoid_morning_last_and_afternoon_first
+    db.commit()
+    db.refresh(teacher)
+    return teacher
+
+
 @router.get("", response_model=list[TeacherResponse])
 def list_teachers(
     is_active: bool | None = Query(default=None),
