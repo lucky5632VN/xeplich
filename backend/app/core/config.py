@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = Field(default=480, ge=1)
 
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:5173,https://stemhub-safety-db.web.app,https://stemhub-safety-db.firebaseapp.com"
     firebase_credentials_path: str | None = None
 
     @property

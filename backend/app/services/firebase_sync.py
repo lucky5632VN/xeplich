@@ -42,17 +42,26 @@ def resolve_credentials_path() -> Path | None:
 
 def _ensure_firebase_app() -> tuple[firebase_admin.App, str]:
     cred_path = resolve_credentials_path()
-    if cred_path is None:
-        raise RuntimeError("Không tìm thấy file cấu hình Firebase Admin SDK (*firebase-adminsdk*.json).")
-    with cred_path.open("r", encoding="utf-8") as fh:
-        meta = json.load(fh)
-    project_id = str(meta.get("project_id") or "")
-    if not firebase_admin._apps:
-        cred = credentials.Certificate(str(cred_path))
-        app = firebase_admin.initialize_app(cred)
-    else:
-        app = firebase_admin.get_app()
-    return app, project_id
+    if cred_path is not None:
+        with cred_path.open("r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        project_id = str(meta.get("project_id") or "")
+        if not firebase_admin._apps:
+            cred = credentials.Certificate(str(cred_path))
+            app = firebase_admin.initialize_app(cred)
+        else:
+            app = firebase_admin.get_app()
+        return app, project_id
+
+    if os.environ.get("K_SERVICE") or os.environ.get("GOOGLE_CLOUD_PROJECT"):
+        project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "stemhub-safety-db")
+        if not firebase_admin._apps:
+            app = firebase_admin.initialize_app()
+        else:
+            app = firebase_admin.get_app()
+        return app, project_id
+
+    raise RuntimeError("Không tìm thấy file cấu hình Firebase Admin SDK (*firebase-adminsdk*.json).")
 
 
 def get_firebase_status() -> dict[str, Any]:
@@ -239,3 +248,4 @@ def sync_week_to_firestore(db: Session, week_id: int) -> dict[str, Any]:
         "entries_count": len(entries),
         "updated_at": now_iso,
     }
+
