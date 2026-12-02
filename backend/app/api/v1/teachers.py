@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
+from app.core.security import hash_password
 from app.models.academic import Assignment, SchoolClass, TeacherSubject
 from app.models.schedule_config import SchoolWeek
 from app.models.teacher import Teacher
@@ -13,8 +14,24 @@ from app.models.timetable import TeacherUnavailability, TimetableEntry
 from app.models.user import User
 from app.models.weekly_config import SchoolWeekAssignment
 from app.schemas.academic import TeacherCreate, TeacherResponse, TeacherUpdate
+from app.schemas.stats import UnavailabilityResponse
 
 router = APIRouter(prefix="/teachers", tags=["teachers"])
+
+
+@router.get("/unavailability/pending", response_model=list[UnavailabilityResponse])
+def list_pending_unavailability(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[TeacherUnavailability]:
+    """Danh sách toàn bộ yêu cầu lịch bận đang chờ Admin duyệt."""
+    return list(
+        db.scalars(
+            select(TeacherUnavailability)
+            .where(TeacherUnavailability.status == "pending")
+            .order_by(TeacherUnavailability.teacher_id, TeacherUnavailability.weekday)
+        ).all()
+    )
 
 
 @router.get("", response_model=list[TeacherResponse])
@@ -230,4 +247,83 @@ def assign_substitute_teacher(
 
     db.commit()
     return {"updated_assignments": updated_count}
+
+
+class SyncTeacherSubjectsRequest(BaseModel):
+    subject_ids: list[int]
+
+
+@router.put("/{teacher_id}/subjects")
+def sync_teacher_subjects(
+    teacher_id: int,
+    payload: SyncTeacherSubjectsRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Cập nhật danh sách môn học chuyên môn mà giáo viên có thể dạy."""
+    if db.get(Teacher, teacher_id) is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy giáo viên.")
+    old_links = db.scalars(select(TeacherSubject).where(TeacherSubject.teacher_id == teacher_id)).all()
+    for l in old_links:
+        db.delete(l)
+    db.flush()
+    unique_sids = list(dict.fromkeys(payload.subject_ids))
+    for sid in unique_sids:
+        db.add(TeacherSubject(teacher_id=teacher_id, subject_id=sid))
+    db.commit()
+    return {"subject_count": len(unique_sids)}
+
+
+class TeacherAccountResponse(BaseModel):
+    has_account: bool
+    username: str | None = None
+
+
+class TeacherAccountUpsert(BaseModel):
+    username: str = Field(..., min_length=2, max_length=100)
+    password: str = Field(..., min_length=4, max_length=128)
+
+
+@router.get("/{teacher_id}/account", response_model=TeacherAccountResponse)
+def get_teacher_account(
+    teacher_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> TeacherAccountResponse:
+    if db.get(Teacher, teacher_id) is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy giáo viên.")
+    user = db.scalar(select(User).where(User.teacher_id == teacher_id))
+    return TeacherAccountResponse(has_account=user is not None, username=user.username if user else None)
+
+
+@router.post("/{teacher_id}/account", response_model=TeacherAccountResponse)
+def upsert_teacher_account(
+    teacher_id: int,
+    payload: TeacherAccountUpsert,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> TeacherAccountResponse:
+    """Cấp mới tài khoản hoặc đặt lại mật khẩu đăng nhập cho giáo viên."""
+    if db.get(Teacher, teacher_id) is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy giáo viên.")
+    user = db.scalar(select(User).where(User.teacher_id == teacher_id))
+    uname = payload.username.strip()
+    dup = db.scalar(select(User).where(User.username == uname))
+    if dup is not None and (user is None or dup.id != user.id):
+        raise HTTPException(status_code=409, detail=f"Tên đăng nhập '{uname}' đã được sử dụng.")
+    if user is None:
+        user = User(
+            username=uname,
+            password_hash=hash_password(payload.password),
+            role="teacher",
+            teacher_id=teacher_id,
+            is_active=True,
+        )
+        db.add(user)
+    else:
+        user.username = uname
+        user.password_hash = hash_password(payload.password)
+        user.is_active = True
+    db.commit()
+    return TeacherAccountResponse(has_account=True, username=user.username)
 

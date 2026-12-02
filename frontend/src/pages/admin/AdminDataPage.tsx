@@ -12,7 +12,9 @@ import type {
   SystemSettings,
   Teacher,
   TeacherSubject,
+  Unavailability,
 } from "../../types";
+import { formatWeekday } from "../../utils/dateUtils";
 
 type TabKey = "teachers" | "subjects" | "classes" | "assignments" | "schedule" | "rooms" | "settings";
 
@@ -67,6 +69,50 @@ export function AdminDataPage() {
   const [editingAssign, setEditingAssign] = useState<Assignment | null>(null);
   const [editAssignTeacherId, setEditAssignTeacherId] = useState<number>(0);
 
+  // #1: Tìm kiếm & lọc Giáo viên / Lớp học
+  const [teacherSearch, setTeacherSearch] = useState("");
+  const [teacherSubjectFilter, setTeacherSubjectFilter] = useState<number>(0);
+  const [teacherStatusFilter, setTeacherStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [classGradeFilter, setClassGradeFilter] = useState<string>("all");
+  const [classSearch, setClassSearch] = useState("");
+
+  // #2: Quản lý & Duyệt lịch bận GV
+  const [unavailModalTeacher, setUnavailModalTeacher] = useState<Teacher | null>(null);
+  const [uWeekId, setUWeekId] = useState<number>(0);
+  const [uWeekday, setUWeekday] = useState<number>(2);
+  const [uSlotOpt, setUSlotOpt] = useState<string>("");
+  const [uReason, setUReason] = useState<string>("");
+
+  // #3: Gán môn dạy & Tài khoản đăng nhập GV trong modal Sửa GV
+  const [editTeacherSubjIds, setEditTeacherSubjIds] = useState<number[]>([]);
+  const [acctUsername, setAcctUsername] = useState("");
+  const [acctPassword, setAcctPassword] = useState("");
+
+  // #4: Kiểm tra phân công thiếu
+  const [showMissingAssigns, setShowMissingAssigns] = useState(false);
+
+  // #5: Sửa / Xoá tuần học & Ẩn gọn buổi sáng
+  const [editingWeek, setEditingWeek] = useState<SchoolWeek | null>(null);
+  const [showMorningPeriods, setShowMorningPeriods] = useState(false);
+
+  const { data: pendingUnavails = [] } = useQuery({
+    queryKey: ["pending-unavails"],
+    queryFn: () => apiFetch<Unavailability[]>("/teachers/unavailability/pending"),
+  });
+
+  const { data: modalTeacherUnavails = [] } = useQuery({
+    queryKey: ["teacher-unavails", unavailModalTeacher?.id],
+    queryFn: () => apiFetch<Unavailability[]>(`/teachers/${unavailModalTeacher!.id}/unavailability`),
+    enabled: unavailModalTeacher !== null,
+  });
+
+  const { data: teacherAcct } = useQuery({
+    queryKey: ["teacher-account", editingTeacher?.id],
+    queryFn: () =>
+      apiFetch<{ has_account: boolean; username: string | null }>(`/teachers/${editingTeacher!.id}/account`),
+    enabled: editingTeacher !== null,
+  });
+
   const notify = (type: "ok" | "err", text: string) => setMsg({ type, text });
   const handleErr = (err: unknown) => {
     notify("err", err instanceof ApiError ? err.message : "Có lỗi xảy ra.");
@@ -102,20 +148,125 @@ export function AdminDataPage() {
   });
 
   const updateTeacher = useMutation({
-    mutationFn: (t: Teacher) =>
-      apiFetch(`/teachers/${t.id}`, {
+    mutationFn: async (t: Teacher) => {
+      await apiFetch(`/teachers/${t.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           code: t.code,
           full_name: t.full_name,
           max_periods_per_week: t.max_periods_per_week,
           max_periods_per_day: t.max_periods_per_day,
+          concurrent_role: t.concurrent_role ?? null,
+          reduction_periods: t.reduction_periods ?? 0,
+          avoid_first_period: Boolean(t.avoid_first_period),
+          avoid_morning_last_and_afternoon_first: Boolean(t.avoid_morning_last_and_afternoon_first),
+        }),
+      });
+      await apiFetch(`/teachers/${t.id}/subjects`, {
+        method: "PUT",
+        body: JSON.stringify({ subject_ids: editTeacherSubjIds }),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["teachers"] });
+      void qc.invalidateQueries({ queryKey: ["teacher-subjects"] });
+      setEditingTeacher(null);
+      notify("ok", "Đã cập nhật thông tin & môn dạy giáo viên.");
+    },
+    onError: handleErr,
+  });
+
+  const upsertTeacherAccountMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ has_account: boolean; username: string }>(`/teachers/${editingTeacher!.id}/account`, {
+        method: "POST",
+        body: JSON.stringify({ username: acctUsername, password: acctPassword }),
+      }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["teacher-account", editingTeacher?.id] });
+      setAcctPassword("");
+      notify("ok", `Đã cập nhật tài khoản '${res.username}' cho giáo viên.`);
+    },
+    onError: handleErr,
+  });
+
+  const addTeacherUnavailMut = useMutation({
+    mutationFn: () => {
+      const isSession = uSlotOpt.startsWith("session:");
+      const sessionId = isSession ? Number(uSlotOpt.replace("session:", "")) : null;
+      const periodId = !isSession && uSlotOpt ? Number(uSlotOpt) : null;
+      return apiFetch(`/teachers/${unavailModalTeacher!.id}/unavailability`, {
+        method: "POST",
+        body: JSON.stringify({
+          weekday: uWeekday,
+          period_id: periodId,
+          session_id: sessionId,
+          school_week_id: uWeekId > 0 ? uWeekId : null,
+          reason: uReason || null,
+        }),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["teacher-unavails", unavailModalTeacher?.id] });
+      void qc.invalidateQueries({ queryKey: ["pending-unavails"] });
+      setUReason("");
+      notify("ok", "Đã thêm lịch bận cho giáo viên.");
+    },
+    onError: handleErr,
+  });
+
+  const patchUnavailStatusMut = useMutation({
+    mutationFn: (vars: { teacherId: number; unavailId: number; status: "approved" | "rejected" }) =>
+      apiFetch(`/teachers/${vars.teacherId}/unavailability/${vars.unavailId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: vars.status }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["pending-unavails"] });
+      if (unavailModalTeacher) {
+        void qc.invalidateQueries({ queryKey: ["teacher-unavails", unavailModalTeacher.id] });
+      }
+      notify("ok", "Đã cập nhật trạng thái lịch bận.");
+    },
+    onError: handleErr,
+  });
+
+  const deleteUnavailMut = useMutation({
+    mutationFn: (vars: { teacherId: number; unavailId: number }) =>
+      apiFetch(`/teachers/${vars.teacherId}/unavailability/${vars.unavailId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["pending-unavails"] });
+      if (unavailModalTeacher) {
+        void qc.invalidateQueries({ queryKey: ["teacher-unavails", unavailModalTeacher.id] });
+      }
+    },
+    onError: handleErr,
+  });
+
+  const updateWeekMut = useMutation({
+    mutationFn: (w: SchoolWeek) =>
+      apiFetch(`/school-weeks/${w.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          week_number: w.week_number,
+          year: w.year,
+          start_date: w.start_date,
+          end_date: w.end_date,
         }),
       }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["teachers"] });
-      setEditingTeacher(null);
-      notify("ok", "Đã cập nhật thông tin giáo viên.");
+      void qc.invalidateQueries({ queryKey: ["weeks"] });
+      setEditingWeek(null);
+      notify("ok", "Đã cập nhật tuần học.");
+    },
+    onError: handleErr,
+  });
+
+  const deleteWeekMut = useMutation({
+    mutationFn: (id: number) => apiFetch(`/school-weeks/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["weeks"] });
+      notify("ok", "Đã xoá tuần học.");
     },
     onError: handleErr,
   });
@@ -428,6 +579,80 @@ export function AdminDataPage() {
             </button>
           </div>
 
+          {pendingUnavails.length > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 space-y-2 text-xs">
+              <div className="font-bold text-amber-900">
+                Có {pendingUnavails.length} yêu cầu lịch bận của giáo viên đang chờ duyệt
+              </div>
+              <div className="max-h-40 overflow-y-auto bg-white rounded-lg border border-amber-200 divide-y divide-amber-100">
+                {pendingUnavails.map((u) => {
+                  const tObj = teacherMap[u.teacher_id];
+                  const wObj = u.school_week_id ? weeks.find((w) => w.id === u.school_week_id) : null;
+                  const pObj = u.period_id ? periods.find((p) => p.id === u.period_id) : null;
+                  const sObj = u.session_id ? sessions.find((s) => s.id === u.session_id) : null;
+                  const scopeLabel = pObj ? `Tiết ${pObj.index_in_session}` : sObj ? `Cả buổi ${sObj.name}` : "Cả ngày";
+                  return (
+                    <div key={u.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-900">{tObj?.full_name ?? `GV #${u.teacher_id}`}</span>
+                        <span className="ml-2 text-blue-700">[{wObj ? `Tuần ${wObj.week_number}` : "Mọi tuần"}]</span>
+                        <span className="ml-2 text-slate-700">
+                          {formatWeekday(u.weekday)} — {scopeLabel}
+                        </span>
+                        {u.reason && <span className="ml-2 text-slate-500">({u.reason})</span>}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => patchUnavailStatusMut.mutate({ teacherId: u.teacher_id, unavailId: u.id, status: "approved" })}
+                          className="px-2 py-0.5 rounded bg-emerald-600 text-white cursor-pointer"
+                        >
+                          Duyệt
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => patchUnavailStatusMut.mutate({ teacherId: u.teacher_id, unavailId: u.id, status: "rejected" })}
+                          className="px-2 py-0.5 rounded bg-red-100 text-red-700 cursor-pointer"
+                        >
+                          Từ chối
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Bộ lọc tìm kiếm giáo viên */}
+          <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-wrap items-center gap-2 text-sm">
+            <input
+              placeholder="Tìm mã hoặc tên giáo viên..."
+              value={teacherSearch}
+              onChange={(e) => setTeacherSearch(e.target.value)}
+              className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm flex-1 min-w-[200px]"
+            />
+            <select
+              value={teacherSubjectFilter}
+              onChange={(e) => setTeacherSubjectFilter(Number(e.target.value))}
+              className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
+            >
+              <option value={0}>Tất cả môn dạy</option>
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+            <select
+              value={teacherStatusFilter}
+              onChange={(e) => setTeacherStatusFilter(e.target.value as "all" | "active" | "inactive")}
+              className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
+            >
+              <option value="all">Tất cả trạng thái</option>
+              <option value="active">Đang dạy</option>
+              <option value="inactive">Tạm nghỉ / Ngừng dạy</option>
+            </select>
+          </div>
+
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200">
@@ -440,7 +665,21 @@ export function AdminDataPage() {
                 </tr>
               </thead>
               <tbody>
-                {teachers.map((t) => (
+                {teachers
+                  .filter((t) => {
+                    const q = teacherSearch.trim().toLowerCase();
+                    if (q && !t.code.toLowerCase().includes(q) && !t.full_name.toLowerCase().includes(q)) return false;
+                    if (teacherStatusFilter === "active" && !t.is_active) return false;
+                    if (teacherStatusFilter === "inactive" && t.is_active) return false;
+                    if (teacherSubjectFilter > 0) {
+                      const teaches =
+                        teacherSubjects.some((ts) => ts.teacher_id === t.id && ts.subject_id === teacherSubjectFilter) ||
+                        assignments.some((a) => a.teacher_id === t.id && a.subject_id === teacherSubjectFilter);
+                      if (!teaches) return false;
+                    }
+                    return true;
+                  })
+                  .map((t) => (
                   <tr key={t.id} className="border-b border-slate-100">
                     <td className="p-3 font-medium">{t.code}</td>
                     <td className="p-3">{t.full_name}</td>
@@ -470,10 +709,29 @@ export function AdminDataPage() {
                     </td>
                     <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
-                        onClick={() => setEditingTeacher({ ...t })}
+                        onClick={() => {
+                          setEditingTeacher({ ...t });
+                          const curSubjs = teacherSubjects.filter((ts) => ts.teacher_id === t.id).map((ts) => ts.subject_id);
+                          setEditTeacherSubjIds(curSubjs);
+                          setAcctUsername(t.code.toLowerCase());
+                          setAcctPassword("");
+                        }}
                         className="px-2 py-1 rounded border border-slate-300 text-xs hover:bg-slate-50 cursor-pointer"
                       >
                         Sửa
+                      </button>
+                      <button
+                        onClick={() => {
+                          setUnavailModalTeacher(t);
+                          setUWeekId(0);
+                          setUWeekday(2);
+                          setUSlotOpt("");
+                          setUReason("");
+                        }}
+                        className="px-2 py-1 rounded border border-indigo-300 bg-indigo-50 text-indigo-800 text-xs hover:bg-indigo-100 cursor-pointer"
+                        title="Xem, thêm hoặc duyệt lịch bận của giáo viên"
+                      >
+                        Lịch bận
                       </button>
                       <button
                         onClick={() => {
@@ -568,6 +826,28 @@ export function AdminDataPage() {
               Thêm lớp học
             </button>
           </div>
+          <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-wrap items-center gap-2 text-sm">
+            <input
+              placeholder="Tìm tên lớp..."
+              value={classSearch}
+              onChange={(e) => setClassSearch(e.target.value)}
+              className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm w-48"
+            />
+            <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs">
+              {["all", "10", "11", "12"].map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setClassGradeFilter(g)}
+                  className={`px-3 py-1.5 font-medium cursor-pointer ${
+                    classGradeFilter === g ? "bg-blue-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {g === "all" ? "Tất cả khối" : `Khối ${g}`}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200">
@@ -579,7 +859,16 @@ export function AdminDataPage() {
                 </tr>
               </thead>
               <tbody>
-                {classes.map((c) => (
+                {classes
+                  .filter((c) => {
+                    const q = classSearch.trim().toLowerCase();
+                    if (q && !c.name.toLowerCase().includes(q)) return false;
+                    if (classGradeFilter !== "all" && c.grade !== classGradeFilter && !c.name.startsWith(classGradeFilter)) {
+                      return false;
+                    }
+                    return true;
+                  })
+                  .map((c) => (
                   <tr key={c.id} className="border-b border-slate-100">
                     <td className="p-3 font-medium">{c.name}</td>
                     <td className="p-3">{c.grade}</td>
@@ -638,7 +927,62 @@ export function AdminDataPage() {
             >
               Xem danh sách ({assignments.length} phân công)
             </button>
+            <button
+              type="button"
+              onClick={() => setShowMissingAssigns((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                showMissingAssigns
+                  ? "bg-amber-600 text-white"
+                  : "bg-amber-50 border border-amber-300 text-amber-900"
+              }`}
+            >
+              Kiểm tra phân công thiếu
+            </button>
           </div>
+
+          {showMissingAssigns && (() => {
+            const activeClasses = classes.filter((c) => c.is_active);
+            const normalSubjs = subjects.filter((s) => s.is_active && s.variant_kind === "normal");
+            const missingRows: Array<{ cls: SchoolClass; missingSubjects: Subject[] }> = [];
+            const gradeGroups = new Map<string, SchoolClass[]>();
+            for (const c of activeClasses) {
+              const g = c.grade || c.name.slice(0, 2);
+              const list = gradeGroups.get(g) ?? [];
+              list.push(c);
+              gradeGroups.set(g, list);
+            }
+            for (const [, gClasses] of gradeGroups.entries()) {
+              const commonSubjs = normalSubjs.filter((s) => {
+                const count = gClasses.filter((c) => assignments.some((a) => a.class_id === c.id && a.subject_id === s.id)).length;
+                return count >= Math.ceil(gClasses.length * 0.5);
+              });
+              for (const c of gClasses) {
+                const miss = commonSubjs.filter((s) => !assignments.some((a) => a.class_id === c.id && a.subject_id === s.id));
+                if (miss.length > 0) missingRows.push({ cls: c, missingSubjects: miss });
+              }
+            }
+            return (
+              <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-2 text-xs">
+                <div className="font-bold text-amber-900">
+                  {missingRows.length === 0
+                    ? "Tuyệt vời! Tất cả các lớp đều đã có đủ phân công cho các môn phổ biến trong khối."
+                    : `Phát hiện ${missingRows.length} lớp có thể còn thiếu phân công GV:`}
+                </div>
+                {missingRows.length > 0 && (
+                  <div className="max-h-48 overflow-y-auto bg-white rounded-lg border border-amber-200 divide-y divide-amber-100">
+                    {missingRows.map(({ cls, missingSubjects }) => (
+                      <div key={cls.id} className="px-3 py-2 flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900 w-16">{cls.name}</span>
+                        <span className="text-red-700">
+                          Thiếu: {missingSubjects.map((s) => s.name).join(", ")}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {assignViewMode === "by_teacher" ? (
             (() => {
@@ -920,8 +1264,19 @@ export function AdminDataPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="bg-white p-4 rounded-xl border border-slate-200">
-              <h2 className="font-semibold mb-2">Khung buổi &amp; tiết học</h2>
-              {sessions.map((s) => (
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="font-semibold">Khung buổi &amp; tiết học</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowMorningPeriods((v) => !v)}
+                  className="text-xs text-blue-600 hover:underline cursor-pointer"
+                >
+                  {showMorningPeriods ? "Ẩn buổi sáng" : "Hiện buổi sáng"}
+                </button>
+              </div>
+              {sessions
+                .filter((s) => showMorningPeriods || s.order_index !== 1)
+                .map((s) => (
                 <div key={s.id} className="mb-3">
                   <div className="font-medium text-blue-700">{s.name}</div>
                   <ul className="text-sm text-slate-600 pl-4 list-disc">
@@ -943,11 +1298,31 @@ export function AdminDataPage() {
             </div>
             <div className="bg-white p-4 rounded-xl border border-slate-200">
               <h2 className="font-semibold mb-2">Danh sách tuần học</h2>
-              <ul className="space-y-2 text-sm">
+              <ul className="space-y-2 text-sm max-h-72 overflow-y-auto">
                 {weeks.map((w) => (
-                  <li key={w.id} className="p-2 rounded bg-slate-50 border border-slate-200 flex justify-between">
-                    <span className="font-medium">Tuần {w.week_number} / {w.year}</span>
-                    <span className="text-slate-500">{w.start_date} → {w.end_date}</span>
+                  <li key={w.id} className="p-2 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-medium">Tuần {w.week_number} / {w.year}</span>
+                      <span className="ml-2 text-slate-500 text-xs">{w.start_date} → {w.end_date}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingWeek({ ...w })}
+                        className="px-2 py-0.5 rounded border border-slate-300 bg-white text-xs hover:bg-slate-100 cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Xoá Tuần ${w.week_number}/${w.year}?`)) deleteWeekMut.mutate(w.id);
+                        }}
+                        className="px-2 py-0.5 rounded border border-red-200 text-red-600 bg-white text-xs hover:bg-red-50 cursor-pointer"
+                      >
+                        Xoá
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -1115,6 +1490,61 @@ export function AdminDataPage() {
                   />
                   <span>Tránh xếp Tiết cuối sáng + Tiết 1,2 chiều cùng ngày</span>
                 </label>
+              </div>
+              <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                <div className="text-xs font-medium text-slate-700">
+                  Môn giảng dạy chuyên môn ({editTeacherSubjIds.length} môn)
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto border border-slate-200 rounded-lg p-2">
+                  {subjects.filter((s) => s.is_active).map((s) => {
+                    const checked = editTeacherSubjIds.includes(s.id);
+                    return (
+                      <label key={s.id} className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded border cursor-pointer ${checked ? "bg-blue-50 border-blue-300 text-blue-900" : "bg-slate-50 border-slate-200"}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEditTeacherSubjIds((prev) =>
+                              checked ? prev.filter((x) => x !== s.id) : [...prev, s.id]
+                            )
+                          }
+                        />
+                        <span>{s.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-700">Tài khoản đăng nhập GV</span>
+                  <span className={teacherAcct?.has_account ? "text-emerald-700 font-medium" : "text-slate-400"}>
+                    {teacherAcct?.has_account ? `Đang dùng: ${teacherAcct.username}` : "Chưa có tài khoản"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    placeholder="Tên đăng nhập"
+                    value={acctUsername}
+                    onChange={(e) => setAcctUsername(e.target.value)}
+                    className="border border-slate-300 rounded px-2 py-1 text-xs"
+                  />
+                  <input
+                    type="password"
+                    placeholder="Mật khẩu mới"
+                    value={acctPassword}
+                    onChange={(e) => setAcctPassword(e.target.value)}
+                    className="border border-slate-300 rounded px-2 py-1 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={!acctUsername.trim() || acctPassword.length < 4 || upsertTeacherAccountMut.isPending}
+                    onClick={() => upsertTeacherAccountMut.mutate()}
+                    className="px-2 py-1 rounded bg-emerald-600 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    Cấp / Đặt lại MK
+                  </button>
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
@@ -1357,6 +1787,159 @@ export function AdminDataPage() {
                 className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium cursor-pointer"
               >
                 Lưu thay đổi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal quản lý & duyệt lịch bận của GV */}
+      {unavailModalTeacher && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">
+                Lịch bận của GV: {unavailModalTeacher.full_name} ({unavailModalTeacher.code})
+              </h3>
+              <button type="button" onClick={() => setUnavailModalTeacher(null)} className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer">
+                Đóng
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
+              <select value={uWeekId} onChange={(e) => setUWeekId(Number(e.target.value))} className="border border-slate-300 rounded-lg px-2 py-1.5">
+                <option value={0}>Mọi tuần</option>
+                {weeks.map((w) => (
+                  <option key={w.id} value={w.id}>Tuần {w.week_number}/{w.year}</option>
+                ))}
+              </select>
+              <select value={uWeekday} onChange={(e) => setUWeekday(Number(e.target.value))} className="border border-slate-300 rounded-lg px-2 py-1.5">
+                {[2, 3, 4, 5, 6, 7].map((wd) => (
+                  <option key={wd} value={wd}>{formatWeekday(wd)}</option>
+                ))}
+              </select>
+              <select value={uSlotOpt} onChange={(e) => setUSlotOpt(e.target.value)} className="border border-slate-300 rounded-lg px-2 py-1.5">
+                <option value="">Cả ngày</option>
+                {sessions.map((s) => (
+                  <option key={`us-${s.id}`} value={`session:${s.id}`}>Cả buổi {s.name}</option>
+                ))}
+                {periods.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {sessions.find((s) => s.id === p.session_id)?.name} - Tiết {p.index_in_session}
+                  </option>
+                ))}
+              </select>
+              <input placeholder="Lý do..." value={uReason} onChange={(e) => setUReason(e.target.value)} className="border border-slate-300 rounded-lg px-2 py-1.5" />
+              <button
+                type="button"
+                onClick={() => addTeacherUnavailMut.mutate()}
+                disabled={addTeacherUnavailMut.isPending}
+                className="bg-blue-600 text-white rounded-lg px-3 py-1.5 font-medium cursor-pointer"
+              >
+                + Thêm bận
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+              {modalTeacherUnavails.length === 0 ? (
+                <div className="p-6 text-center text-slate-400">Giáo viên này chưa có lịch bận nào.</div>
+              ) : (
+                modalTeacherUnavails.map((u) => {
+                  const wObj = u.school_week_id ? weeks.find((w) => w.id === u.school_week_id) : null;
+                  const pObj = u.period_id ? periods.find((p) => p.id === u.period_id) : null;
+                  const sObj = u.session_id ? sessions.find((s) => s.id === u.session_id) : null;
+                  const scopeLabel = pObj ? `Tiết ${pObj.index_in_session}` : sObj ? `Cả buổi ${sObj.name}` : "Cả ngày";
+                  return (
+                    <div key={u.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-blue-700 mr-1.5">[{wObj ? `Tuần ${wObj.week_number}` : "Mọi tuần"}]</span>
+                        <span className="font-medium text-slate-900">{formatWeekday(u.weekday)} — {scopeLabel}</span>
+                        {u.reason && <span className="ml-2 text-slate-500">({u.reason})</span>}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded ${u.status === "approved" ? "bg-emerald-100 text-emerald-700" : u.status === "pending" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-700"}`}>
+                          {u.status}
+                        </span>
+                        {u.status !== "approved" && (
+                          <button
+                            type="button"
+                            onClick={() => patchUnavailStatusMut.mutate({ teacherId: u.teacher_id, unavailId: u.id, status: "approved" })}
+                            className="px-2 py-0.5 rounded bg-emerald-600 text-white cursor-pointer"
+                          >
+                            Duyệt
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => deleteUnavailMut.mutate({ teacherId: u.teacher_id, unavailId: u.id })}
+                          className="px-2 py-0.5 rounded border border-red-200 text-red-600 cursor-pointer"
+                        >
+                          Xoá
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal sửa tuần học */}
+      {editingWeek && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="font-bold text-slate-900">Sửa thông tin Tuần học</h3>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Số tuần</label>
+                <input
+                  type="number"
+                  value={editingWeek.week_number}
+                  onChange={(e) => setEditingWeek({ ...editingWeek, week_number: Number(e.target.value) })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Năm</label>
+                <input
+                  type="number"
+                  value={editingWeek.year}
+                  onChange={(e) => setEditingWeek({ ...editingWeek, year: Number(e.target.value) })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Ngày bắt đầu (Thứ 2)</label>
+                <input
+                  type="date"
+                  value={editingWeek.start_date}
+                  onChange={(e) => setEditingWeek({ ...editingWeek, start_date: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Ngày kết thúc</label>
+                <input
+                  type="date"
+                  value={editingWeek.end_date}
+                  onChange={(e) => setEditingWeek({ ...editingWeek, end_date: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setEditingWeek(null)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                Huỷ
+              </button>
+              <button
+                type="button"
+                onClick={() => updateWeekMut.mutate(editingWeek)}
+                disabled={updateWeekMut.isPending}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-medium cursor-pointer"
+              >
+                Lưu tuần học
               </button>
             </div>
           </div>

@@ -28,6 +28,7 @@ export interface Subject {
   requires_special_room: boolean;
   special_room_type: string | null;
   is_heavy: boolean;
+  variant_kind?: string;
   is_active: boolean;
 }
 
