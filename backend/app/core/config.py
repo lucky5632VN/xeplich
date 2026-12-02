@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,https://stemhub-safety-db.web.app,https://stemhub-safety-db.firebaseapp.com"
     firebase_credentials_path: str | None = None
+    firebase_credentials_json: str | None = None
 
     @property
     def cors_origins_list(self) -> list[str]:

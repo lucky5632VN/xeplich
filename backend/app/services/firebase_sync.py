@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ from app.models.academic import Assignment, SchoolClass, Subject, TeacherSubject
 from app.models.schedule_config import Period, ScheduleSession, SchoolSessionWeekday, SchoolWeek, SystemSetting
 from app.models.teacher import Teacher
 from app.models.timetable import SchoolEvent, TimetableEntry
+from app.models.user import User
 from app.models.weekly_config import AfternoonRequest
 
 
@@ -41,6 +42,16 @@ def resolve_credentials_path() -> Path | None:
 
 
 def _ensure_firebase_app() -> tuple[firebase_admin.App, str]:
+    if settings.firebase_credentials_json:
+        meta = json.loads(settings.firebase_credentials_json)
+        project_id = str(meta.get("project_id") or "")
+        if not firebase_admin._apps:
+            cred = credentials.Certificate(meta)
+            app = firebase_admin.initialize_app(cred)
+        else:
+            app = firebase_admin.get_app()
+        return app, project_id
+
     cred_path = resolve_credentials_path()
     if cred_path is not None:
         with cred_path.open("r", encoding="utf-8") as fh:
@@ -66,25 +77,25 @@ def _ensure_firebase_app() -> tuple[firebase_admin.App, str]:
 
 def get_firebase_status() -> dict[str, Any]:
     cred_path = resolve_credentials_path()
-    if cred_path is None:
+    has_env_json = bool(settings.firebase_credentials_json)
+    if cred_path is None and not has_env_json and not (os.environ.get("K_SERVICE") or os.environ.get("GOOGLE_CLOUD_PROJECT")):
         return {"configured": False, "connected": False, "project_id": None, "detail": "Chưa có file service account."}
     try:
         _, project_id = _ensure_firebase_app()
         client = firestore.client()
-        # Kiểm tra kết nối nhẹ bằng đọc metadata doc
         client.collection("school_config").document("status").get()
         return {
             "configured": True,
             "connected": True,
             "project_id": project_id,
-            "credentials_file": cred_path.name,
+            "credentials_file": cred_path.name if cred_path else "ENV_JSON",
         }
     except Exception as exc:
         return {
             "configured": True,
             "connected": False,
             "project_id": None,
-            "credentials_file": cred_path.name,
+            "credentials_file": cred_path.name if cred_path else "ENV_JSON",
             "detail": str(exc),
         }
 
@@ -104,9 +115,22 @@ def sync_backup_to_firestore(db: Session) -> dict[str, Any]:
             "max_periods_per_day": t.max_periods_per_day,
             "concurrent_role": t.concurrent_role,
             "reduction_periods": t.reduction_periods,
+            "avoid_first_period": t.avoid_first_period,
+            "avoid_morning_last_and_afternoon_first": t.avoid_morning_last_and_afternoon_first,
             "is_active": t.is_active,
         }
         for t in db.scalars(select(Teacher).order_by(Teacher.id)).all()
+    ]
+    users_data = [
+        {
+            "id": u.id,
+            "username": u.username,
+            "password_hash": u.password_hash,
+            "role": u.role,
+            "teacher_id": u.teacher_id,
+            "is_active": u.is_active,
+        }
+        for u in db.scalars(select(User).order_by(User.id)).all()
     ]
     subjects_data = [
         {"id": s.id, "code": s.code, "name": s.name, "is_heavy": s.is_heavy, "is_active": s.is_active}
@@ -163,6 +187,7 @@ def sync_backup_to_firestore(db: Session) -> dict[str, Any]:
             "classes_count": len(classes_data),
             "assignments_count": len(assignments_data),
             "teachers": teachers_data,
+            "users": users_data,
             "subjects": subjects_data,
             "classes": classes_data,
             "assignments": assignments_data,
@@ -247,5 +272,153 @@ def sync_week_to_firestore(db: Session, week_id: int) -> dict[str, Any]:
         "week_id": week.id,
         "entries_count": len(entries),
         "updated_at": now_iso,
+    }
+
+
+def restore_from_firestore_if_empty(db: Session) -> dict[str, Any]:
+    """Tự động nạp lại dữ liệu từ Cloud Firestore nếu SQLite đang trống (hữu ích khi container miễn phí restart)."""
+    if db.query(Teacher).count() > 0 or db.query(User).count() > 0:
+        return {"restored": False, "reason": "already_populated"}
+
+    _ensure_firebase_app()
+    client = firestore.client()
+    snap = client.collection("school_config").document("backup").get()
+    if not snap.exists:
+        return {"restored": False, "reason": "no_backup_in_firestore"}
+
+    data = snap.to_dict() or {}
+    for s in data.get("sessions", []):
+        db.add(ScheduleSession(id=s["id"], name=s["name"], order_index=s["order_index"]))
+    db.flush()
+
+    for p in data.get("periods", []):
+        db.add(
+            Period(
+                id=p["id"],
+                session_id=p["session_id"],
+                index_in_session=p["index_in_session"],
+                block_size=p.get("block_size", 1),
+                start_time=time.fromisoformat(p["start_time"]) if p.get("start_time") else None,
+                end_time=time.fromisoformat(p["end_time"]) if p.get("end_time") else None,
+            )
+        )
+    for sw in data.get("session_weekdays", []):
+        db.add(SchoolSessionWeekday(session_id=sw["session_id"], weekday=sw["weekday"], is_active=sw["is_active"]))
+    for k, v in (data.get("settings") or {}).items():
+        db.add(SystemSetting(key=k, value=v))
+    for t in data.get("teachers", []):
+        db.add(
+            Teacher(
+                id=t["id"],
+                code=t["code"],
+                full_name=t["full_name"],
+                max_periods_per_week=t["max_periods_per_week"],
+                max_periods_per_day=t["max_periods_per_day"],
+                concurrent_role=t.get("concurrent_role"),
+                reduction_periods=t.get("reduction_periods", 0),
+                avoid_first_period=bool(t.get("avoid_first_period", False)),
+                avoid_morning_last_and_afternoon_first=bool(t.get("avoid_morning_last_and_afternoon_first", False)),
+                is_active=bool(t.get("is_active", True)),
+            )
+        )
+    for s in data.get("subjects", []):
+        db.add(
+            Subject(
+                id=s["id"],
+                code=s["code"],
+                name=s["name"],
+                is_heavy=bool(s.get("is_heavy", False)),
+                is_active=bool(s.get("is_active", True)),
+            )
+        )
+    db.flush()
+
+    for c in data.get("classes", []):
+        db.add(
+            SchoolClass(
+                id=c["id"],
+                name=c["name"],
+                grade=c.get("grade"),
+                homeroom_teacher_id=c.get("homeroom_teacher_id"),
+                is_active=bool(c.get("is_active", True)),
+            )
+        )
+    for ts in data.get("teacher_subjects", []):
+        db.add(TeacherSubject(teacher_id=ts["teacher_id"], subject_id=ts["subject_id"]))
+    for w in data.get("school_weeks", []):
+        db.add(
+            SchoolWeek(
+                id=w["id"],
+                week_number=w["week_number"],
+                year=w["year"],
+                start_date=date.fromisoformat(w["start_date"]),
+                end_date=date.fromisoformat(w["end_date"]),
+            )
+        )
+    for u in data.get("users", []):
+        db.add(
+            User(
+                id=u["id"],
+                username=u["username"],
+                password_hash=u["password_hash"],
+                role=u["role"],
+                teacher_id=u.get("teacher_id"),
+                is_active=bool(u.get("is_active", True)),
+            )
+        )
+    db.flush()
+
+    for a in data.get("assignments", []):
+        db.add(Assignment(id=a["id"], class_id=a["class_id"], subject_id=a["subject_id"], teacher_id=a["teacher_id"]))
+
+    restored_entries = 0
+    for w_doc in client.collection("timetable_weeks").stream():
+        wd = w_doc.to_dict() or {}
+        wid = int(wd.get("week_id") or w_doc.id)
+        for e in wd.get("entries", []):
+            db.add(
+                TimetableEntry(
+                    school_week_id=wid,
+                    weekday=e["weekday"],
+                    period_id=e["period_id"],
+                    class_id=e["class_id"],
+                    subject_id=e["subject_id"],
+                    teacher_id=e["teacher_id"],
+                    is_locked=bool(e.get("is_locked", False)),
+                    note=e.get("note"),
+                )
+            )
+            restored_entries += 1
+        for ev in wd.get("school_events", []):
+            db.add(
+                SchoolEvent(
+                    school_week_id=wid,
+                    weekday=ev["weekday"],
+                    period_id=ev["period_id"],
+                    scope=ev["scope"],
+                    class_id=ev.get("class_id"),
+                    title=ev.get("title", ""),
+                    is_blocking=True,
+                    block_auto=True,
+                )
+            )
+        for r in wd.get("afternoon_requests", []):
+            db.add(
+                AfternoonRequest(
+                    school_week_id=wid,
+                    class_id=r["class_id"],
+                    subject_id=r["subject_id"],
+                    periods=r["periods"],
+                    block_size=2,
+                    kind=r.get("kind", "extra"),
+                )
+            )
+
+    db.commit()
+    return {
+        "restored": True,
+        "teachers_count": len(data.get("teachers", [])),
+        "users_count": len(data.get("users", [])),
+        "entries_count": restored_entries,
     }
 

@@ -7,5 +7,7 @@ RUN pip install --no-cache-dir .
 
 COPY . .
 
-EXPOSE 8080
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+ENV PORT=7860
+EXPOSE 7860
+
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

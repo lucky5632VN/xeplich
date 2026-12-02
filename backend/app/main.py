@@ -1,3 +1,7 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -26,6 +30,25 @@ from app.api.v1.timetable_versions import router as timetable_versions_router
 from app.api.v1.unavailability import router as unavailability_router
 from app.api.v1.weekly_config import router as weekly_config_router
 from app.core.config import settings
+from app.core.database import SessionLocal
+from app.services.firebase_sync import restore_from_firestore_if_empty
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Khởi động ứng dụng và tự động khôi phục dữ liệu từ Firestore nếu DB đang trống."""
+    db = SessionLocal()
+    try:
+        result = restore_from_firestore_if_empty(db)
+        if result.get("restored"):
+            logger.info("Đã khôi phục dữ liệu từ Cloud Firestore: %s", result)
+    except Exception as exc:
+        logger.warning("Bỏ qua khôi phục Firestore khi khởi động: %s", exc)
+    finally:
+        db.close()
+    yield
 
 
 def create_app() -> FastAPI:
@@ -34,6 +57,7 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version="0.1.0",
         debug=settings.debug,
+        lifespan=lifespan,
     )
 
     application.add_middleware(
