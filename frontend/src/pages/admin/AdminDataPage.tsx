@@ -474,7 +474,6 @@ export function AdminDataPage() {
     { key: "classes", label: `Lớp học (${classes.length})` },
     { key: "assignments", label: `Phân công (${assignments.length})` },
     { key: "schedule", label: "Khung tiết & Tuần học" },
-    { key: "rooms", label: `Phòng học (${rooms.length})` },
     { key: "settings", label: "Cấu hình" },
   ];
 
@@ -1353,14 +1352,6 @@ export function AdminDataPage() {
 
       {tab === "settings" && settings && (
         <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-4 max-w-xl">
-          <label className="flex items-center justify-between text-sm">
-            <span>Bật kiểm tra trùng phòng học</span>
-            <input
-              type="checkbox"
-              checked={settings.enable_rooms}
-              onChange={(e) => updateSetting.mutate({ enable_rooms: e.target.checked })}
-            />
-          </label>
           <label className="flex items-center justify-between text-sm">
             <span>Bật Chủ Nhật (Thứ 8)</span>
             <input
