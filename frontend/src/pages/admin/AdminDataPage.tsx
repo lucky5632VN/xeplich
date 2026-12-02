@@ -95,6 +95,22 @@ export function AdminDataPage() {
   const [editingWeek, setEditingWeek] = useState<SchoolWeek | null>(null);
   const [showMorningPeriods, setShowMorningPeriods] = useState(false);
 
+  // Cấu hình buổi chiều & sao lưu
+  const [p34CfgWeekId, setP34CfgWeekId] = useState<number>(0);
+
+  const { data: sessionWeekdays = [] } = useQuery({
+    queryKey: ["session-weekdays"],
+    queryFn: () => apiFetch<Array<{ id: number; session_id: number; weekday: number; is_active: boolean }>>("/session-weekdays"),
+  });
+
+  const activeP34WeekId = p34CfgWeekId || weeks[0]?.id || 0;
+  const { data: cfgWeekRules = [] } = useQuery({
+    queryKey: ["week-rules", activeP34WeekId],
+    queryFn: () =>
+      apiFetch<Array<{ rule_key: string; value: unknown }>>(`/school-weeks/${activeP34WeekId}/rules`),
+    enabled: activeP34WeekId > 0,
+  });
+
   const { data: pendingUnavails = [] } = useQuery({
     queryKey: ["pending-unavails"],
     queryFn: () => apiFetch<Unavailability[]>("/teachers/unavailability/pending"),
@@ -270,6 +286,60 @@ export function AdminDataPage() {
     },
     onError: handleErr,
   });
+
+  const toggleSessionWeekdayMut = useMutation({
+    mutationFn: (vars: { session_id: number; weekday: number; is_active: boolean }) =>
+      apiFetch("/session-weekdays", {
+        method: "POST",
+        body: JSON.stringify(vars),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["session-weekdays"] });
+      notify("ok", "Đã cập nhật ngày học buổi chiều trong tuần.");
+    },
+    onError: handleErr,
+  });
+
+  const bulkGradeP34Mut = useMutation({
+    mutationFn: (vars: { grade: string; enable: boolean }) => {
+      const rule = cfgWeekRules.find((r) => r.rule_key === "afternoon_allow_p34_class_ids");
+      const curSet = new Set<number>(Array.isArray(rule?.value) ? rule.value.map(Number) : []);
+      const gradeClassIds = classes
+        .filter((c) => c.is_active && (c.grade === vars.grade || c.name.startsWith(vars.grade)))
+        .map((c) => c.id);
+      for (const cid of gradeClassIds) {
+        if (vars.enable) curSet.add(cid);
+        else curSet.delete(cid);
+      }
+      return apiFetch(`/school-weeks/${activeP34WeekId}/rules`, {
+        method: "PUT",
+        body: JSON.stringify({
+          rules: [{ rule_key: "afternoon_allow_p34_class_ids", value: Array.from(curSet), scope_type: "school" }],
+        }),
+      });
+    },
+    onSuccess: (_res, vars) => {
+      void qc.invalidateQueries({ queryKey: ["week-rules", activeP34WeekId] });
+      notify("ok", `Đã ${vars.enable ? "bật" : "tắt"} +3,4 học bù cho toàn bộ Khối ${vars.grade}.`);
+    },
+    onError: handleErr,
+  });
+
+  const handleDownloadBackup = async () => {
+    try {
+      const data = await apiFetch<Record<string, unknown>>("/settings/backup");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `timetable-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify("ok", "Đã tải xuống bản sao lưu dữ liệu (.json).");
+    } catch (err) {
+      handleErr(err);
+    }
+  };
 
   const substituteTeacherMut = useMutation({
     mutationFn: () => {
@@ -1351,35 +1421,147 @@ export function AdminDataPage() {
       )}
 
       {tab === "settings" && settings && (
-        <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-4 max-w-xl">
-          <label className="flex items-center justify-between text-sm">
-            <span>Bật Chủ Nhật (Thứ 8)</span>
-            <input
-              type="checkbox"
-              checked={settings.active_weekdays.includes(8)}
-              onChange={(e) =>
-                updateSetting.mutate({
-                  active_weekdays: e.target.checked ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6, 7],
-                })
-              }
-            />
-          </label>
-          <label className="flex items-center justify-between text-sm">
-            <span>Lịch bận GV cần admin duyệt</span>
-            <input
-              type="checkbox"
-              checked={settings.require_unavailability_approval}
-              onChange={(e) => updateSetting.mutate({ require_unavailability_approval: e.target.checked })}
-            />
-          </label>
-          <div className="flex items-center justify-between text-sm">
-            <span>Ngưỡng tiết liên tiếp tối đa trong buổi</span>
-            <input
-              type="number"
-              className="w-20 border border-slate-300 rounded px-2 py-1"
-              value={settings.max_consecutive_periods}
-              onChange={(e) => updateSetting.mutate({ max_consecutive_periods: Number(e.target.value) })}
-            />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-4">
+            <h2 className="font-semibold text-slate-900">Cài đặt chung &amp; Bộ xếp lịch</h2>
+            <label className="flex items-center justify-between text-sm">
+              <span>Bật Chủ Nhật (Thứ 8)</span>
+              <input
+                type="checkbox"
+                checked={settings.active_weekdays.includes(8)}
+                onChange={(e) =>
+                  updateSetting.mutate({
+                    active_weekdays: e.target.checked ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6, 7],
+                  })
+                }
+              />
+            </label>
+            <label className="flex items-center justify-between text-sm">
+              <span>Lịch bận GV cần admin duyệt</span>
+              <input
+                type="checkbox"
+                checked={settings.require_unavailability_approval}
+                onChange={(e) => updateSetting.mutate({ require_unavailability_approval: e.target.checked })}
+              />
+            </label>
+            <div className="flex items-center justify-between text-sm">
+              <span>Ngưỡng tiết liên tiếp tối đa trong buổi</span>
+              <input
+                type="number"
+                className="w-24 border border-slate-300 rounded px-2 py-1 text-right"
+                value={settings.max_consecutive_periods}
+                onChange={(e) => updateSetting.mutate({ max_consecutive_periods: Number(e.target.value) })}
+              />
+            </div>
+            <div className="flex items-center justify-between text-sm">
+              <span>Thời gian giải tối đa (giây)</span>
+              <select
+                value={settings.solver_timeout_seconds}
+                onChange={(e) => updateSetting.mutate({ solver_timeout_seconds: Number(e.target.value) })}
+                className="w-28 border border-slate-300 rounded px-2 py-1"
+              >
+                <option value={15}>15 giây</option>
+                <option value={30}>30 giây</option>
+                <option value={60}>60 giây</option>
+                <option value={120}>120 giây</option>
+              </select>
+            </div>
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+              <div className="text-xs text-slate-500">
+                Xuất toàn bộ GV, môn, lớp, phân công, tuần học ra file JSON để lưu trữ.
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium shrink-0 cursor-pointer"
+              >
+                Sao lưu dữ liệu (.json)
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-5">
+            {(() => {
+              const aftSession = sessions.find((s) => s.order_index === 2);
+              if (!aftSession) return null;
+              const wdList = settings.active_weekdays ?? [2, 3, 4, 5, 6, 7];
+              return (
+                <div className="space-y-2">
+                  <h2 className="font-semibold text-slate-900">Các ngày học Buổi chiều cố định</h2>
+                  <p className="text-xs text-slate-500">
+                    Bỏ chọn ngày nào thì hệ thống tự động nghỉ buổi chiều ngày đó ở mọi tuần (VD: nghỉ chiều Thứ 7).
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {wdList.map((wd) => {
+                      const sw = sessionWeekdays.find((x) => x.session_id === aftSession.id && x.weekday === wd);
+                      const isActive = sw ? sw.is_active : wd !== 8;
+                      return (
+                        <button
+                          key={wd}
+                          type="button"
+                          onClick={() =>
+                            toggleSessionWeekdayMut.mutate({
+                              session_id: aftSession.id,
+                              weekday: wd,
+                              is_active: !isActive,
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                            isActive
+                              ? "bg-emerald-600 text-white border-emerald-600"
+                              : "bg-slate-100 text-slate-500 border-slate-300 line-through"
+                          }`}
+                        >
+                          {formatWeekday(wd)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="pt-4 border-t border-slate-100 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-semibold text-slate-900">Bật/Tắt nhanh +3,4 học bù theo Khối</h2>
+                <select
+                  value={activeP34WeekId}
+                  onChange={(e) => setP34CfgWeekId(Number(e.target.value))}
+                  className="border border-slate-300 rounded px-2 py-1 text-xs"
+                >
+                  {weeks.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      Tuần {w.week_number}/{w.year}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {["10", "11", "12"].map((g) => (
+                  <div key={g} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5 text-center">
+                    <div className="font-bold text-slate-800">Khối {g}</div>
+                    <div className="flex justify-center gap-1">
+                      <button
+                        type="button"
+                        disabled={activeP34WeekId === 0 || bulkGradeP34Mut.isPending}
+                        onClick={() => bulkGradeP34Mut.mutate({ grade: g, enable: true })}
+                        className="px-2 py-1 rounded bg-sky-600 text-white cursor-pointer"
+                      >
+                        Bật +3,4
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeP34WeekId === 0 || bulkGradeP34Mut.isPending}
+                        onClick={() => bulkGradeP34Mut.mutate({ grade: g, enable: false })}
+                        className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-700 cursor-pointer"
+                      >
+                        Tắt
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}
