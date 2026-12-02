@@ -36,10 +36,6 @@ export function Layout({ children }: { children: ReactNode }) {
           <nav className="flex flex-wrap items-center gap-2">
             {user?.role === "admin" ? (
               <>
-                <NavLink to="/admin/timetable" className={linkClass}>
-                  <Calendar className="w-4 h-4" />
-                  Xếp TKB
-                </NavLink>
                 <NavLink to="/admin/afternoon" className={linkClass}>
                   <Calendar className="w-4 h-4" />
                   TKB Chiều

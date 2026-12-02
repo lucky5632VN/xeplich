@@ -173,6 +173,14 @@ export interface AfternoonSolveResponse {
   created_count: number;
   conflicts: string[];
   max_requests_per_class: number;
+  unplaced_details?: Array<{
+    request_id: number;
+    class_id: number;
+    subject_id: number;
+    teacher_id: number;
+    kind: string;
+    reason: string;
+  }>;
 }
 
 export interface ClassBlockedSlot {

@@ -401,6 +401,15 @@ def delete_afternoon_request(
     db.commit()
 
 
+class UnplacedDetailSchema(BaseModel):
+    request_id: int
+    class_id: int
+    subject_id: int
+    teacher_id: int
+    kind: str
+    reason: str
+
+
 class AfternoonSolveResponse(BaseModel):
     status: str
     solve_time_seconds: float
@@ -409,6 +418,7 @@ class AfternoonSolveResponse(BaseModel):
     created_count: int
     conflicts: list[str] = []
     max_requests_per_class: int = 0
+    unplaced_details: list[UnplacedDetailSchema] = []
 
 
 @router.post(
@@ -625,6 +635,17 @@ def solve_afternoon_requests(
         created_count=created_count,
         conflicts=out.conflicts,
         max_requests_per_class=out.max_requests_per_class,
+        unplaced_details=[
+            UnplacedDetailSchema(
+                request_id=d.request_id,
+                class_id=d.class_id,
+                subject_id=d.subject_id,
+                teacher_id=d.teacher_id,
+                kind=d.kind,
+                reason=d.reason,
+            )
+            for d in out.unplaced_details
+        ],
     )
 
 

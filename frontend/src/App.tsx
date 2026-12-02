@@ -27,7 +27,7 @@ function ProtectedRoute({
     return <Navigate to="/login" replace />;
   }
   if (requiredRole && user.role !== requiredRole) {
-    return <Navigate to={user.role === "admin" ? "/admin/timetable" : "/teacher/schedule"} replace />;
+    return <Navigate to={user.role === "admin" ? "/admin/afternoon" : "/teacher/schedule"} replace />;
   }
   return <Layout>{children}</Layout>;
 }
@@ -36,7 +36,7 @@ function HomeRedirect() {
   const { user, loading } = useAuth();
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
-  return <Navigate to={user.role === "admin" ? "/admin/timetable" : "/teacher/schedule"} replace />;
+  return <Navigate to={user.role === "admin" ? "/admin/afternoon" : "/teacher/schedule"} replace />;
 }
 
 export default function App() {

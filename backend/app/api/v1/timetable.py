@@ -311,6 +311,37 @@ def swap_timetable_entries(
     return {"status": "moved"}
 
 
+class BulkLockRequest(BaseModel):
+    is_locked: bool
+    class_id: int | None = None
+    weekday: int | None = None
+    period_ids: list[int] | None = None
+
+
+@router.post("/school-weeks/{week_id}/timetable/bulk-lock")
+def bulk_lock_timetable_entries(
+    week_id: int,
+    payload: BulkLockRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Khoá hoặc mở khoá hàng loạt các tiết trong tuần (theo lớp, theo thứ, hoặc theo danh sách tiết)."""
+    ensure_week_exists(db, week_id)
+    stmt = select(TimetableEntry).where(TimetableEntry.school_week_id == week_id)
+    if payload.class_id is not None:
+        stmt = stmt.where(TimetableEntry.class_id == payload.class_id)
+    if payload.weekday is not None:
+        stmt = stmt.where(TimetableEntry.weekday == payload.weekday)
+    if payload.period_ids:
+        stmt = stmt.where(TimetableEntry.period_id.in_(payload.period_ids))
+
+    rows = db.scalars(stmt).all()
+    for r in rows:
+        r.is_locked = payload.is_locked
+    db.commit()
+    return {"updated_count": len(rows)}
+
+
 @router.delete("/timetable/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_timetable_entry(
     entry_id: int,

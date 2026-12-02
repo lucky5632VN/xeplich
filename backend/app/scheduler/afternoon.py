@@ -49,6 +49,16 @@ class AfternoonSolverInput:
 
 
 @dataclass(frozen=True)
+class UnplacedRequestDetail:
+    request_id: int
+    class_id: int
+    subject_id: int
+    teacher_id: int
+    kind: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class AfternoonSolverOutput:
     status: str  # OPTIMAL | FEASIBLE | INFEASIBLE | UNKNOWN
     solve_time_seconds: float
@@ -57,6 +67,7 @@ class AfternoonSolverOutput:
     unplaced_request_ids: list[int]
     conflicts: list[str]
     max_requests_per_class: int = 0
+    unplaced_details: list[UnplacedRequestDetail] = field(default_factory=list)
 
 
 def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolverOutput:
@@ -273,6 +284,15 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                 ):
                     soft_morning_aft_penalties.append(var)
 
+    # Gom gọn buổi dạy chiều cho GV: phạt nhẹ số ngày khác nhau GV phải đi dạy chiều
+    teacher_used_day_vars: list[cp_model.IntVar] = []
+    for (t_id, wd), vlist in by_teacher_day.items():
+        if vlist:
+            used_var = model.NewBoolVar(f"tud_{t_id}_{wd}")
+            for v, _ in vlist:
+                model.Add(v <= used_var)
+            teacher_used_day_vars.append(used_var)
+
     if req_satisfied:
         if data.random_seed is not None:
             rng = random.Random(data.random_seed)
@@ -280,6 +300,7 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
             model.Maximize(
                 10000 * sum(req_satisfied.values())
                 - 100 * sum(p34_vars)
+                - 150 * sum(teacher_used_day_vars)
                 - 30 * sum(soft_morning_aft_penalties)
                 + sum(rand_terms)
             )
@@ -287,6 +308,7 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
             model.Maximize(
                 1000 * sum(req_satisfied.values())
                 - sum(p34_vars)
+                - 15 * sum(teacher_used_day_vars)
                 - 10 * sum(soft_morning_aft_penalties)
             )
 
@@ -335,6 +357,55 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
                     )
                 )
 
+    unplaced_details: list[UnplacedRequestDetail] = []
+    unplaceable_set = set(unplaceable)
+    for rid in sorted(unplaced_ids):
+        req = req_by_id[rid]
+        if req.teacher_id not in teachers_map:
+            reason = "Chưa có giáo viên phân công hoặc giáo viên đang tạm nghỉ."
+        elif req.class_id not in classes_map:
+            reason = "Lớp học đang ngừng hoạt động."
+        elif req.subject_id not in subjects_map:
+            reason = "Môn học đang ngừng hoạt động."
+        else:
+            class_free_slots = 0
+            for wd in data.afternoon_weekdays:
+                for p in sorted_periods:
+                    if not _slot_allowed(req, p.index_in_session):
+                        continue
+                    if (
+                        (wd, p.id) not in school_blocked
+                        and (req.class_id, wd, p.id) not in class_blocked
+                        and (req.class_id, wd, p.id) not in occupied_class_slots
+                    ):
+                        class_free_slots += 1
+            if class_free_slots == 0:
+                if req.kind != "makeup":
+                    reason = "Lớp đã hết ô trống Tiết 1,2 (Tiết 3,4 chỉ dùng cho Học bù)."
+                elif data.allow_p34_class_ids is not None and req.class_id not in data.allow_p34_class_ids:
+                    reason = "Lớp đã kín Tiết 1,2 (có thể bật nút +3,4 cho lớp để xếp thêm)."
+                else:
+                    reason = "Lớp đã kín toàn bộ ô trống buổi chiều (hoặc bị chặn/nghỉ)."
+            elif rid in unplaceable_set:
+                reason = "Giáo viên bận hoặc trùng lịch dạy lớp khác ở tất cả các buổi trống của lớp."
+            else:
+                t_obj = teachers_map[req.teacher_id]
+                eff_w = max(0, t_obj.max_periods_per_week - t_obj.reduction_periods)
+                if existing_teacher_week.get(req.teacher_id, 0) + req.periods > eff_w:
+                    reason = "Giáo viên vượt định mức tiết/tuần."
+                else:
+                    reason = "Xung đột trùng giờ giáo viên hoặc sức chứa lớp với các môn khác trong tuần."
+        unplaced_details.append(
+            UnplacedRequestDetail(
+                request_id=req.id,
+                class_id=req.class_id,
+                subject_id=req.subject_id,
+                teacher_id=req.teacher_id,
+                kind=req.kind,
+                reason=reason,
+            )
+        )
+
     conflicts: list[str] = []
     if unplaced_ids:
         conflicts.append(
@@ -350,4 +421,5 @@ def solve_afternoon_requests_cpsat(data: AfternoonSolverInput) -> AfternoonSolve
         unplaced_request_ids=sorted(unplaced_ids),
         conflicts=conflicts,
         max_requests_per_class=max_reqs_per_class,
+        unplaced_details=unplaced_details,
     )

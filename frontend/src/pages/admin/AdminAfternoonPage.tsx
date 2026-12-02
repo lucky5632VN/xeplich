@@ -47,6 +47,19 @@ export function AdminAfternoonPage() {
     text: string;
     items?: string[];
   } | null>(null);
+  const [unplacedDetails, setUnplacedDetails] = useState<
+    Array<{ request_id: number; class_id: number; subject_id: number; teacher_id: number; kind: string; reason: string }>
+  >([]);
+  const [viewMode, setViewMode] = useState<"class" | "teacher">("class");
+
+  // Modal tạo buổi học ghép nhiều lớp (Lesson Group)
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [lgWeekday, setLgWeekday] = useState<number>(2);
+  const [lgPeriodId, setLgPeriodId] = useState<number>(0);
+  const [lgSubjectId, setLgSubjectId] = useState<number>(0);
+  const [lgTeacherId, setLgTeacherId] = useState<number>(0);
+  const [lgKind, setLgKind] = useState<"normal" | "makeup" | "hsg" | "support" | "exam_prep">("support");
+  const [lgClassIds, setLgClassIds] = useState<number[]>([]);
 
   // Modal chỉnh ô trực tiếp trên lưới chiều
   const [editingCell, setEditingCell] = useState<{
@@ -270,6 +283,7 @@ export function AdminAfternoonPage() {
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["timetable", weekId] });
       const unplacedCount = res.unplaced_request_ids.length;
+      setUnplacedDetails(res.unplaced_details ?? []);
       setBanner({
         type: unplacedCount > 0 ? "warn" : "ok",
         text: `Xếp buổi chiều (${res.status}): đã xếp ${res.placed_request_ids.length}/${res.placed_request_ids.length + unplacedCount} yêu cầu (${res.created_count} ô) trong ${res.solve_time_seconds.toFixed(3)}s.`,
@@ -468,6 +482,51 @@ export function AdminAfternoonPage() {
     onError: (e: unknown) => {
       setSwapFirstEntry(null);
       setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thể đổi chỗ 2 tiết (trùng lịch hoặc bị khoá)." });
+    },
+  });
+
+  const bulkLockMut = useMutation({
+    mutationFn: async (body: { is_locked: boolean; class_id?: number; weekday?: number }) => {
+      return apiFetch<{ updated_count: number }>(`/school-weeks/${weekId}/timetable/bulk-lock`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...body,
+          period_ids: afternoonPeriods.map((p) => p.id),
+        }),
+      });
+    },
+    onSuccess: (res, vars) => {
+      qc.invalidateQueries({ queryKey: ["timetable", weekId] });
+      setBanner({
+        type: "ok",
+        text: `${vars.is_locked ? "Đã khoá" : "Đã mở khoá"} ${res.updated_count} ô buổi chiều.`,
+      });
+    },
+  });
+
+  const createGroupMut = useMutation({
+    mutationFn: async () => {
+      return apiFetch("/lesson-groups", {
+        method: "POST",
+        body: JSON.stringify({
+          school_week_id: weekId,
+          weekday: lgWeekday,
+          period_id: lgPeriodId || afternoonPeriods[0]?.id,
+          teacher_id: lgTeacherId,
+          subject_id: lgSubjectId,
+          kind: lgKind,
+          class_ids: lgClassIds,
+        }),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["timetable", weekId] });
+      qc.invalidateQueries({ queryKey: ["lesson-groups", weekId] });
+      setShowGroupModal(false);
+      setBanner({ type: "ok", text: `Đã tạo buổi học ghép cho ${lgClassIds.length} lớp.` });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thể tạo buổi học ghép." });
     },
   });
 
@@ -806,6 +865,44 @@ export function AdminAfternoonPage() {
 
           <button
             type="button"
+            onClick={() => {
+              setLgWeekday(weekdays[0] ?? 2);
+              setLgPeriodId(afternoonPeriods[0]?.id ?? 0);
+              setLgSubjectId(subjects[0]?.id ?? 0);
+              setLgTeacherId(teachers[0]?.id ?? 0);
+              setLgClassIds([]);
+              setShowGroupModal(true);
+            }}
+            disabled={weekId === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-900 text-sm font-medium cursor-pointer"
+            title="Xếp 1 buổi học ghép nhiều lớp cùng 1 giáo viên (HSG, ôn thi, chuyên đề)"
+          >
+            + Ghép lớp
+          </button>
+
+          <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("class")}
+              className={`px-2.5 py-1.5 font-medium cursor-pointer ${
+                viewMode === "class" ? "bg-slate-800 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Xem theo Lớp
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("teacher")}
+              className={`px-2.5 py-1.5 font-medium cursor-pointer border-l border-slate-300 ${
+                viewMode === "teacher" ? "bg-slate-800 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Xem theo GV
+            </button>
+          </div>
+
+          <button
+            type="button"
             onClick={() => setShowStatsPanel((v) => !v)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-medium cursor-pointer ${
               showStatsPanel
@@ -889,6 +986,63 @@ export function AdminAfternoonPage() {
               ))}
             </ul>
           )}
+        </div>
+      )}
+
+      {unplacedDetails.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-amber-900">
+              Chi tiết {unplacedDetails.length} buổi chưa xếp được &amp; lý do
+            </span>
+            <button
+              type="button"
+              onClick={() => setUnplacedDetails([])}
+              className="text-amber-700 hover:underline cursor-pointer"
+            >
+              Ẩn
+            </button>
+          </div>
+          <div className="max-h-44 overflow-y-auto bg-white rounded-lg border border-amber-200">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-amber-100/60 text-amber-950">
+                <tr>
+                  <th className="px-2.5 py-1.5">Lớp</th>
+                  <th className="px-2.5 py-1.5">Môn</th>
+                  <th className="px-2.5 py-1.5">Giáo viên</th>
+                  <th className="px-2.5 py-1.5">Loại</th>
+                  <th className="px-2.5 py-1.5">Lý do chưa xếp được</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100">
+                {unplacedDetails.map((d) => {
+                  const cls = classMap[d.class_id];
+                  const subj = subjectMap[d.subject_id];
+                  const tch = teacherMap[d.teacher_id];
+                  return (
+                    <tr key={d.request_id}>
+                      <td className="px-2.5 py-1.5 font-semibold">{cls?.name ?? `#${d.class_id}`}</td>
+                      <td className="px-2.5 py-1.5">{subj?.name ?? `#${d.subject_id}`}</td>
+                      <td className="px-2.5 py-1.5">{tch?.full_name ?? "Chưa phân công"}</td>
+                      <td className="px-2.5 py-1.5">{KIND_LABELS[d.kind]?.label ?? d.kind}</td>
+                      <td className="px-2.5 py-1.5 text-red-700">
+                        {d.reason}
+                        {d.kind === "makeup" && d.class_id && !allowP34Set.has(d.class_id) && (
+                          <button
+                            type="button"
+                            onClick={() => toggleClassP34Mut.mutate(d.class_id)}
+                            className="ml-2 px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px] cursor-pointer"
+                          >
+                            Bật +3,4
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -984,26 +1138,102 @@ export function AdminAfternoonPage() {
           <div className="p-6 text-center text-sm text-slate-500">
             Chưa cấu hình buổi chiều (`order_index = 2`). Vui lòng kiểm tra cấu hình buổi học.
           </div>
+        ) : viewMode === "teacher" ? (
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed border-collapse text-[11px] leading-tight">
+              <thead>
+                <tr className="bg-slate-100 text-slate-800">
+                  <th rowSpan={2} className="bg-slate-100 border border-slate-300 px-2 py-1.5 text-left font-bold w-[130px]">
+                    GIÁO VIÊN
+                  </th>
+                  {weekdays.map((wd) => (
+                    <th key={wd} colSpan={afternoonPeriods.length} className="border border-slate-300 px-1 py-1 text-center font-bold">
+                      {formatWeekday(wd)}
+                      {activeWeek ? ` (${addDaysIso(activeWeek.start_date, wd - 2)})` : ""}
+                    </th>
+                  ))}
+                </tr>
+                <tr className="bg-slate-50 text-slate-600">
+                  {weekdays.map((wd) =>
+                    afternoonPeriods.map((p) => (
+                      <th key={`tv-${wd}-${p.id}`} className="border border-slate-300 px-1 py-1 text-center font-semibold">
+                        {p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`}
+                      </th>
+                    )),
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {teachers
+                  .filter((t) => afternoonEntries.some((e) => e.teacher_id === t.id))
+                  .sort((a, b) => a.full_name.localeCompare(b.full_name, "vi"))
+                  .map((t) => (
+                    <tr key={t.id} className="hover:bg-slate-50">
+                      <td className="border border-slate-300 px-2 py-1.5 font-semibold text-slate-900 truncate" title={t.full_name}>
+                        {t.full_name}
+                      </td>
+                      {weekdays.map((wd) =>
+                        afternoonPeriods.map((p) => {
+                          const cellEntries = afternoonEntries.filter(
+                            (e) => e.teacher_id === t.id && e.weekday === wd && e.period_id === p.id,
+                          );
+                          if (cellEntries.length === 0) {
+                            return <td key={`tc-${t.id}-${wd}-${p.id}`} className="border border-slate-300 px-1 py-1 text-center text-slate-300">&nbsp;</td>;
+                          }
+                          return (
+                            <td key={`tc-${t.id}-${wd}-${p.id}`} className="border border-slate-300 px-1 py-1 text-center bg-emerald-50/70 text-slate-900 font-medium">
+                              {cellEntries.map((ce) => (
+                                <div key={ce.id}>
+                                  {classMap[ce.class_id]?.name} - {subjectMap[ce.subject_id]?.name}
+                                </div>
+                              ))}
+                            </td>
+                          );
+                        }),
+                      )}
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <table className="w-full table-fixed border-collapse text-[11px] leading-tight">
             <thead>
               <tr className="bg-slate-100 text-slate-800">
                 <th
                   rowSpan={2}
-                  className="bg-slate-100 border border-slate-300 px-1.5 py-1.5 text-left font-bold w-[84px]"
+                  className="bg-slate-100 border border-slate-300 px-1.5 py-1.5 text-left font-bold w-[92px]"
                 >
                   LỚP / THỨ
                 </th>
-                {weekdays.map((wd) => (
-                  <th
-                    key={wd}
-                    colSpan={afternoonPeriods.length}
-                    className="border border-slate-300 px-1 py-1 text-center font-bold bg-slate-100"
-                  >
-                    {formatWeekday(wd)}
-                    {activeWeek ? ` (${addDaysIso(activeWeek.start_date, wd - 2)})` : ""}
-                  </th>
-                ))}
+                {weekdays.map((wd) => {
+                  const dayEntries = afternoonEntries.filter((e) => e.weekday === wd);
+                  const allLocked = dayEntries.length > 0 && dayEntries.every((e) => e.is_locked);
+                  return (
+                    <th
+                      key={wd}
+                      colSpan={afternoonPeriods.length}
+                      className="border border-slate-300 px-1 py-1 text-center font-bold bg-slate-100"
+                    >
+                      <div className="flex items-center justify-center gap-1">
+                        <span>
+                          {formatWeekday(wd)}
+                          {activeWeek ? ` (${addDaysIso(activeWeek.start_date, wd - 2)})` : ""}
+                        </span>
+                        {dayEntries.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => bulkLockMut.mutate({ is_locked: !allLocked, weekday: wd })}
+                            title={allLocked ? `Mở khoá cả ${formatWeekday(wd)}` : `Khoá cả ${formatWeekday(wd)}`}
+                            className="p-0.5 rounded hover:bg-slate-200 text-slate-600 cursor-pointer"
+                          >
+                            {allLocked ? <Unlock className="w-3 h-3 text-amber-600" /> : <Lock className="w-3 h-3" />}
+                          </button>
+                        )}
+                      </div>
+                    </th>
+                  );
+                })}
               </tr>
               <tr className="bg-slate-50 text-slate-600">
                 {weekdays.map((wd) =>
@@ -1030,12 +1260,28 @@ export function AdminAfternoonPage() {
                 const allowP34 = allowP34Set.has(cls.id);
                 return (
                 <tr key={cls.id} className="hover:bg-slate-50/70">
-                  <td className="sticky left-0 z-10 bg-white border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-900">
-                    <div className="flex items-center justify-between gap-1.5">
+                  <td className="sticky left-0 z-10 bg-white border border-slate-300 px-1.5 py-1.5 font-semibold text-slate-900">
+                    <div className="flex items-center justify-between gap-1">
                       <span>{cls.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => toggleClassP34Mut.mutate(cls.id)}
+                      <div className="flex items-center gap-0.5">
+                        {(() => {
+                          const clsEntries = afternoonEntries.filter((e) => e.class_id === cls.id);
+                          const allClsLocked = clsEntries.length > 0 && clsEntries.every((e) => e.is_locked);
+                          if (clsEntries.length === 0) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => bulkLockMut.mutate({ is_locked: !allClsLocked, class_id: cls.id })}
+                              title={allClsLocked ? `Mở khoá cả lớp ${cls.name}` : `Khoá cả lớp ${cls.name}`}
+                              className="p-0.5 rounded hover:bg-slate-100 text-slate-500 cursor-pointer"
+                            >
+                              {allClsLocked ? <Unlock className="w-3 h-3 text-amber-600" /> : <Lock className="w-3 h-3" />}
+                            </button>
+                          );
+                        })()}
+                        <button
+                          type="button"
+                          onClick={() => toggleClassP34Mut.mutate(cls.id)}
                         title={
                           allowP34
                             ? "Đang bật: cho phép lớp này học bù thêm Tiết 3,4 (bấm để tắt)"
@@ -1049,6 +1295,7 @@ export function AdminAfternoonPage() {
                       >
                         +3,4
                       </button>
+                      </div>
                     </div>
                   </td>
                   {weekdays.map((wd) =>
@@ -2050,6 +2297,97 @@ export function AdminAfternoonPage() {
                 </>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Modal tạo buổi học ghép nhiều lớp */}
+      {showGroupModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Tạo buổi học ghép nhiều lớp</h3>
+              <button type="button" onClick={() => setShowGroupModal(false)} className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer">
+                Đóng
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Thứ</label>
+                <select value={lgWeekday} onChange={(e) => setLgWeekday(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                  {weekdays.map((wd) => (
+                    <option key={wd} value={wd}>{formatWeekday(wd)}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Ca học</label>
+                <select value={lgPeriodId} onChange={(e) => setLgPeriodId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                  {afternoonPeriods.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Môn học</label>
+                <select value={lgSubjectId} onChange={(e) => setLgSubjectId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Giáo viên</label>
+                <select value={lgTeacherId} onChange={(e) => setLgTeacherId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                  {teachers.filter((t) => t.is_active).map((t) => (
+                    <option key={t.id} value={t.id}>{t.full_name} ({t.code})</option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs text-slate-600 mb-1">Loại buổi ghép</label>
+                <select value={lgKind} onChange={(e) => setLgKind(e.target.value as "normal" | "makeup" | "hsg" | "support" | "exam_prep")} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                  <option value="support">Phụ đạo / Chuyên đề</option>
+                  <option value="exam_prep">Ôn thi TN</option>
+                  <option value="hsg">Bồi dưỡng HSG</option>
+                  <option value="makeup">Học bù</option>
+                  <option value="normal">Thường</option>
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs text-slate-600 mb-1">Chọn các lớp học chung ({lgClassIds.length} lớp)</label>
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2">
+                  {classes.filter((c) => c.is_active).map((c) => {
+                    const checked = lgClassIds.includes(c.id);
+                    return (
+                      <label key={c.id} className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border cursor-pointer ${checked ? "bg-violet-100 border-violet-400 text-violet-900" : "bg-slate-50 border-slate-200"}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setLgClassIds((prev) => (checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]))}
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setShowGroupModal(false)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
+                Huỷ
+              </button>
+              <button
+                type="button"
+                onClick={() => createGroupMut.mutate()}
+                disabled={createGroupMut.isPending || lgClassIds.length < 2}
+                className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+              >
+                {createGroupMut.isPending ? "Đang tạo..." : `Tạo buổi ghép (${lgClassIds.length} lớp)`}
+              </button>
+            </div>
           </div>
         </div>
       )}
