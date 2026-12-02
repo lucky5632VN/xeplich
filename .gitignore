@@ -19,6 +19,8 @@ build/
 *.sqlite3
 .env
 .env.local
+*firebase-adminsdk*.json
+service-account*.json
 
 # Node / Frontend
 frontend/node_modules/

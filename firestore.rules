@@ -1,0 +1,238 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Mô hình dữ liệu giả định trên Cloud Firestore)
+// ===============================================================
+//
+// Project: stemhub-safety-db
+// Kiến trúc bảo mật (Security Architecture):
+//   - Toàn bộ thao tác đọc/ghi Firestore đều được thực hiện ở tầng backend
+//     (Python FastAPI) thông qua Firebase Admin SDK (service account).
+//   - Firebase Admin SDK tự động bỏ qua (bypass) Firestore Security Rules.
+//   - Frontend React giao tiếp với hệ thống qua FastAPI JWT API, KHÔNG truy cập
+//     trực tiếp Cloud Firestore từ Client SDK.
+//   - Do đó, toàn bộ truy cập từ Client SDK (đọc & ghi) đều bị khóa mặc định
+//     (`if false`) để chống rò rỉ dữ liệu nhà trường và chống ghi trái phép.
+//
+// Collection: school_config
+// Document ID: {docId} (ví dụ: "backup", "status")
+// Fields (khi docId == "backup"):
+//   - updated_at: string (required, ISO 8601 timestamp, <= 64 chars)
+//   - project_id: string (required, <= 128 chars)
+//   - teachers_count: int (required, >= 0)
+//   - classes_count: int (required, >= 0)
+//   - assignments_count: int (required, >= 0)
+//   - teachers: list<map> (required, <= 1000 items) - danh sách giáo viên
+//   - subjects: list<map> (required, <= 500 items) - danh sách môn học
+//   - classes: list<map> (required, <= 500 items) - danh sách lớp học
+//   - assignments: list<map> (required, <= 5000 items) - phân công giảng dạy
+//   - teacher_subjects: list<map> (required, <= 5000 items) - chuyên môn GV
+//   - school_weeks: list<map> (required, <= 200 items) - danh sách tuần học
+//   - sessions: list<map> (required, <= 20 items) - buổi học (Sáng/Chiều)
+//   - periods: list<map> (required, <= 50 items) - tiết học
+//   - session_weekdays: list<map> (required, <= 50 items) - thứ áp dụng
+//   - settings: map (required) - cấu hình hệ thống
+//
+// Collection: timetable_weeks
+// Document ID: {weekId} (ID tuần học dạng chuỗi số, ví dụ: "1", "12")
+// Fields:
+//   - week_id: int (required, > 0, immutable)
+//   - week_number: int (required, 1..53)
+//   - year: int (required, >= 2000)
+//   - start_date: string (required, ISO date YYYY-MM-DD, <= 32 chars)
+//   - end_date: string (required, ISO date YYYY-MM-DD, <= 32 chars)
+//   - updated_at: string (required, ISO 8601 timestamp, <= 64 chars)
+//   - entries_count: int (required, >= 0)
+//   - entries: list<map> (required, <= 5000 items) - danh sách tiết TKB
+//   - school_events: list<map> (required, <= 500 items) - sự kiện toàn trường/lớp
+//   - afternoon_requests: list<map> (required, <= 1000 items) - yêu cầu học buổi chiều
+//
+// Subcollection: timetable_weeks/{weekId}/entries
+// Document ID: {entryId}
+// Fields:
+//   - id: int (required, > 0, immutable)
+//   - weekday: int (required, 2..8)
+//   - period_id: int (required, > 0)
+//   - class_id: int (required, > 0)
+//   - subject_id: int (required, > 0)
+//   - teacher_id: int (required, > 0)
+//   - lesson_group_id: int or null (optional)
+//   - is_locked: bool (required)
+//   - note: string or null (optional, <= 500 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions (Thư viện hàm kiểm tra chuẩn)
+    // ===============================================================
+
+    // Kiểm tra người dùng đã đăng nhập Firebase Auth hay chưa
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Kiểm tra người dùng có custom claim admin từ Firebase Auth hay không
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    // Kiểm tra người dùng có phải chủ sở hữu tài nguyên theo userId hay không
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Kiểm tra trường uid không bị giả mạo khi tạo mới
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Kiểm tra trường uid không bị thay đổi khi cập nhật
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Kiểm tra các trường bắt buộc phải tồn tại
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Kiểm tra document chỉ chứa các trường được phép (chống schema pollution)
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Kiểm tra các trường bất biến không bị sửa đổi khi update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Kiểm tra chuỗi hợp lệ và giới hạn độ dài (chống DoS 1MB payload)
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    // Kiểm tra danh sách hợp lệ và giới hạn số phần tử
+    function isValidList(listData, maxSize) {
+      return listData is list && listData.size() <= maxSize;
+    }
+
+    // Kiểm tra định dạng chuỗi ngày/giờ ISO 8601
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 64 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}.*$");
+    }
+
+    // ===============================================================
+    // Domain Validators (Dùng để kiểm tra cấu trúc nếu mở quyền sau này)
+    // ===============================================================
+
+    function isValidSchoolConfigBackup(data) {
+      let requiredFields = [
+        'updated_at', 'project_id', 'teachers_count', 'classes_count',
+        'assignments_count', 'teachers', 'subjects', 'classes',
+        'assignments', 'teacher_subjects', 'school_weeks', 'sessions',
+        'periods', 'session_weekdays', 'settings'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(requiredFields) &&
+        isValidDateString(data.updated_at) &&
+        validStringLength(data, 'project_id', 1, 128) &&
+        data.teachers_count is int && data.teachers_count >= 0 &&
+        data.classes_count is int && data.classes_count >= 0 &&
+        data.assignments_count is int && data.assignments_count >= 0 &&
+        isValidList(data.teachers, 1000) &&
+        isValidList(data.subjects, 500) &&
+        isValidList(data.classes, 500) &&
+        isValidList(data.assignments, 5000) &&
+        isValidList(data.teacher_subjects, 5000) &&
+        isValidList(data.school_weeks, 200) &&
+        isValidList(data.sessions, 20) &&
+        isValidList(data.periods, 50) &&
+        isValidList(data.session_weekdays, 50) &&
+        data.settings is map;
+    }
+
+    function isValidTimetableWeek(data) {
+      let requiredFields = [
+        'week_id', 'week_number', 'year', 'start_date', 'end_date',
+        'updated_at', 'entries_count', 'entries', 'school_events',
+        'afternoon_requests'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(requiredFields) &&
+        data.week_id is int && data.week_id > 0 &&
+        data.week_number is int && data.week_number >= 1 && data.week_number <= 53 &&
+        data.year is int && data.year >= 2000 && data.year <= 2100 &&
+        isValidDateString(data.start_date) &&
+        isValidDateString(data.end_date) &&
+        isValidDateString(data.updated_at) &&
+        data.entries_count is int && data.entries_count >= 0 &&
+        isValidList(data.entries, 5000) &&
+        isValidList(data.school_events, 500) &&
+        isValidList(data.afternoon_requests, 1000);
+    }
+
+    function isValidTimetableEntry(data) {
+      let requiredFields = [
+        'id', 'weekday', 'period_id', 'class_id', 'subject_id',
+        'teacher_id', 'is_locked'
+      ];
+      let allowedFields = [
+        'id', 'weekday', 'period_id', 'class_id', 'subject_id',
+        'teacher_id', 'lesson_group_id', 'is_locked', 'note'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        data.id is int && data.id > 0 &&
+        data.weekday is int && data.weekday >= 2 && data.weekday <= 8 &&
+        data.period_id is int && data.period_id > 0 &&
+        data.class_id is int && data.class_id > 0 &&
+        data.subject_id is int && data.subject_id > 0 &&
+        data.teacher_id is int && data.teacher_id > 0 &&
+        data.is_locked is bool &&
+        (!('lesson_group_id' in data) || data.lesson_group_id == null || (data.lesson_group_id is int && data.lesson_group_id > 0)) &&
+        (!('note' in data) || data.note == null || validStringLength(data, 'note', 0, 500));
+    }
+
+    // ===============================================================
+    // Collection Rules (Quy tắc truy cập từng collection)
+    // ===============================================================
+
+    // 1. Dữ liệu cấu hình & sao lưu nền nhà trường (giáo viên, môn, lớp, phân công, cài đặt).
+    // Chứa thông tin nội bộ nhà trường -> Khóa hoàn toàn truy cập từ Client SDK.
+    // Chỉ Python FastAPI backend (Firebase Admin SDK) được phép đọc/ghi.
+    match /school_config/{docId} {
+      allow read: if false;
+      allow write: if false;
+    }
+
+    // 2. Dữ liệu thời khóa biểu theo tuần đã đồng bộ từ backend.
+    // Frontend React đọc dữ liệu qua FastAPI JWT API, không truy cập Firestore trực tiếp.
+    // Khóa hoàn toàn đọc/ghi từ Client SDK để tránh lộ dữ liệu và ngăn sửa đổi trái phép.
+    match /timetable_weeks/{weekId} {
+      allow read: if false;
+      allow write: if false;
+
+      // Subcollection tùy chọn cho từng tiết TKB trong tuần
+      match /entries/{entryId} {
+        allow read: if false;
+        allow write: if false;
+      }
+    }
+
+    // ===============================================================
+    // Default Deny (Chặn mặc định mọi đường dẫn khác)
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

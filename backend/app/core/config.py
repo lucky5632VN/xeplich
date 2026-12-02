@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = Field(default=480, ge=1)
 
     cors_origins: str = "http://localhost:5173"
+    firebase_credentials_path: str | None = None
 
     @property
     def cors_origins_list(self) -> list[str]:

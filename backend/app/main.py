@@ -8,6 +8,7 @@ from app.api.v1.class_subject_requirements import router as requirements_router
 from app.api.v1.classes import router as classes_router
 from app.api.v1.curriculum_groups import router as curriculum_groups_router
 from app.api.v1.excel import router as excel_router
+from app.api.v1.firebase_sync import router as firebase_router
 from app.api.v1.grid_import import router as grid_import_router
 from app.api.v1.lesson_groups import router as lesson_groups_router
 from app.api.v1.rooms import router as rooms_router
@@ -66,6 +67,7 @@ def create_app() -> FastAPI:
     application.include_router(weekly_config_router, prefix="/api/v1")
     application.include_router(excel_router, prefix="/api/v1")
     application.include_router(grid_import_router, prefix="/api/v1")
+    application.include_router(firebase_router, prefix="/api/v1")
 
     @application.get("/health", tags=["system"])
     def health_check() -> dict[str, str]:

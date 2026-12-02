@@ -530,6 +530,22 @@ export function AdminAfternoonPage() {
     },
   });
 
+  const syncWeekFirebaseMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ project_id: string; entries_count: number }>(`/firebase/sync-week/${weekId}`, {
+        method: "POST",
+      }),
+    onSuccess: (res) => {
+      setBanner({
+        type: "ok",
+        text: `Đã đồng bộ ${res.entries_count} tiết tuần này lên Firebase (${res.project_id}).`,
+      });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thể đồng bộ lên Firebase." });
+    },
+  });
+
   const saveEntryMut = useMutation({
     mutationFn: async () => {
       if (!editingCell) return;
@@ -948,6 +964,16 @@ export function AdminAfternoonPage() {
           >
             <FileSpreadsheet className="w-4 h-4" />
             Xuất Excel
+          </button>
+
+          <button
+            type="button"
+            onClick={() => syncWeekFirebaseMut.mutate()}
+            disabled={weekId === 0 || syncWeekFirebaseMut.isPending}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-sm font-medium cursor-pointer"
+            title="Đồng bộ TKB tuần này lên Cloud Firestore"
+          >
+            {syncWeekFirebaseMut.isPending ? "Đang đồng bộ..." : "Đồng bộ Firebase"}
           </button>
 
           <button

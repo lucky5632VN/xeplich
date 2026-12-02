@@ -113,6 +113,30 @@ export function AdminDataPage() {
     queryFn: () => apiFetch<Array<{ teacher_id: number; username: string }>>("/teachers/accounts"),
   });
 
+  const { data: fbStatus } = useQuery({
+    queryKey: ["firebase-status"],
+    queryFn: () =>
+      apiFetch<{ configured: boolean; connected: boolean; project_id: string | null; detail?: string }>(
+        "/firebase/status",
+      ),
+  });
+
+  const syncFirebaseBackupMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ project_id: string; teachers_count: number; classes_count: number; assignments_count: number }>(
+        "/firebase/sync-backup",
+        { method: "POST" },
+      ),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["firebase-status"] });
+      notify(
+        "ok",
+        `Đã đồng bộ lên Firebase (${res.project_id}): ${res.teachers_count} GV, ${res.classes_count} lớp, ${res.assignments_count} phân công.`,
+      );
+    },
+    onError: (err: unknown) => handleErr(err),
+  });
+
   const { data: sessionWeekdays = [] } = useQuery({
     queryKey: ["session-weekdays"],
     queryFn: () => apiFetch<Array<{ id: number; session_id: number; weekday: number; is_active: boolean }>>("/session-weekdays"),
@@ -1534,6 +1558,26 @@ export function AdminDataPage() {
                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium shrink-0 cursor-pointer"
               >
                 Sao lưu dữ liệu (.json)
+              </button>
+            </div>
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+              <div className="text-xs">
+                <span className="font-semibold text-slate-800">Kết nối Firebase: </span>
+                {fbStatus?.connected ? (
+                  <span className="text-emerald-700 font-medium">Đã kết nối ({fbStatus.project_id})</span>
+                ) : fbStatus?.configured ? (
+                  <span className="text-red-600">Lỗi kết nối ({fbStatus.detail ?? "kiểm tra Firestore"})</span>
+                ) : (
+                  <span className="text-slate-400">Chưa cấu hình</span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={!fbStatus?.connected || syncFirebaseBackupMut.isPending}
+                onClick={() => syncFirebaseBackupMut.mutate()}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-medium shrink-0 cursor-pointer"
+              >
+                {syncFirebaseBackupMut.isPending ? "Đang đồng bộ..." : "Đồng bộ lên Firebase"}
               </button>
             </div>
           </div>
