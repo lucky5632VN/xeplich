@@ -21,6 +21,21 @@ def test_split_subject_prefix_handles_missing_space():
     assert base2 == "Lý"
     assert kind2 == "chuyen_de"
 
+    norm3, base3, kind3 = split_subject_prefix("KTToán")
+    assert norm3 == "KT Toán"
+    assert base3 == "Toán"
+    assert kind3 == "kiem_tra"
+
+    norm4, base4, kind4 = split_subject_prefix("KTPL")
+    assert norm4 == "KTPL"
+    assert base4 is None
+    assert kind4 is None
+
+    norm5, base5, kind5 = split_subject_prefix("Bù CĐHoá")
+    assert norm5 == "Bù CĐ Hoá"
+    assert base5 == "Hoá"
+    assert kind5 == "bu"
+
 
 def test_expand_group_class_tokens_sinh_and_anh_all_12():
     known_12 = [f"12A{i}" for i in range(1, 7)] + [f"12B{i}" for i in range(1, 7)]

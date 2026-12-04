@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, BarChart3, CalendarOff, CheckCircle2, Copy, Eraser, FileSpreadsheet, Lock, Plus, Sparkles, Trash2, Unlock, UserSearch } from "lucide-react";
 import { ApiError, apiFetch, getStoredToken } from "../../api/client";
@@ -1363,10 +1363,25 @@ export function AdminAfternoonPage() {
               </tr>
             </thead>
             <tbody>
-              {sortedClasses.map((cls) => {
+              {sortedClasses.map((cls, clsIdx) => {
                 const allowP34 = allowP34Set.has(cls.id);
+                const clsGrade = String(cls.grade ?? "") || cls.name.slice(0, 2);
+                const nextCls = sortedClasses[clsIdx + 1];
+                const nextGrade = nextCls ? (String(nextCls.grade ?? "") || nextCls.name.slice(0, 2)) : null;
+                const isEndOfGrade = nextGrade !== clsGrade;
+                const gradeGroups = isEndOfGrade
+                  ? lessonGroups.filter((lg) => {
+                      if (lg.class_ids.length === 0) return false;
+                      return lg.class_ids.every((cid) => {
+                        const cObj = classMap[cid];
+                        const g = cObj ? (String(cObj.grade ?? "") || cObj.name.slice(0, 2)) : "";
+                        return g === clsGrade;
+                      });
+                    })
+                  : [];
                 return (
-                <tr key={cls.id} className="hover:bg-slate-50/70">
+                <Fragment key={cls.id}>
+                <tr className="hover:bg-slate-50/70">
                   <td className="sticky left-0 z-10 bg-white border border-slate-300 px-1.5 py-1.5 font-semibold text-slate-900">
                     <div className="flex items-center justify-between gap-1">
                       <span>{cls.name}</span>
@@ -1513,21 +1528,85 @@ export function AdminAfternoonPage() {
                     }),
                   )}
                 </tr>
+                {gradeGroups.length > 0 && (
+                  <>
+                    <tr className="bg-indigo-100/90">
+                      <td
+                        colSpan={1 + weekdays.length * afternoonPeriods.length}
+                        className="px-3 py-1.5 font-bold text-xs uppercase tracking-wide text-indigo-950 border border-slate-300"
+                      >
+                        Lớp ghép / Nhóm Khối {clsGrade} ({gradeGroups.length} nhóm)
+                      </td>
+                    </tr>
+                    {gradeGroups.map((lg) => {
+                      const subj = subjectMap[lg.subject_id];
+                      const tch = teacherMap[lg.teacher_id];
+                      const clsNames = lg.class_ids.map((cid) => classMap[cid]?.name).filter(Boolean).join(", ");
+                      return (
+                        <tr key={`lg-${lg.id}`} className="bg-indigo-50/40">
+                          <td className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                {subj?.name ?? "Nhóm"} ({clsNames})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => deleteGroupMut.mutate(lg.id)}
+                                disabled={deleteGroupMut.isPending}
+                                title="Xoá lớp ghép này"
+                                className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                          {weekdays.map((wd) =>
+                            afternoonPeriods.map((p) => {
+                              const match = lg.weekday === wd && lg.period_id === p.id;
+                              return (
+                                <td
+                                  key={`lg-${lg.id}-${wd}-${p.id}`}
+                                  className={`border border-slate-300 px-1.5 py-1 text-center ${
+                                    match ? "bg-indigo-100 text-indigo-900 font-semibold" : "text-slate-300"
+                                  }`}
+                                >
+                                  {match ? `${subj?.name ?? ""} - ${tch?.code ?? ""}` : ""}
+                                </td>
+                              );
+                            }),
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </>
+                )}
+                </Fragment>
               );
               })}
 
-              {/* Mục riêng: Lớp ghép / Nhóm (HSG, Ôn thi TN, Chuyên đề) giống Excel */}
-              {lessonGroups.length > 0 && (
+              {/* Lớp ghép liên khối (nếu có) */}
+              {(() => {
+                const crossGroups = lessonGroups.filter((lg) => {
+                  const grades = new Set(
+                    lg.class_ids.map((cid) => {
+                      const cObj = classMap[cid];
+                      return cObj ? (String(cObj.grade ?? "") || cObj.name.slice(0, 2)) : "";
+                    }),
+                  );
+                  return grades.size !== 1;
+                });
+                if (crossGroups.length === 0) return null;
+                return (
                 <>
                   <tr className="bg-indigo-100/90">
                     <td
                       colSpan={1 + weekdays.length * afternoonPeriods.length}
-                      className="px-3 py-2 font-bold text-xs uppercase tracking-wide text-indigo-950 border border-slate-300"
+                      className="px-3 py-1.5 font-bold text-xs uppercase tracking-wide text-indigo-950 border border-slate-300"
                     >
-                      Lớp ghép / Nhóm (Ôn thi TN, HSG, Chuyên đề) — {lessonGroups.length} nhóm
+                      Lớp ghép liên khối ({crossGroups.length} nhóm)
                     </td>
                   </tr>
-                  {lessonGroups.map((lg) => {
+                  {crossGroups.map((lg) => {
                     const subj = subjectMap[lg.subject_id];
                     const tch = teacherMap[lg.teacher_id];
                     const clsNames = lg.class_ids.map((cid) => classMap[cid]?.name).filter(Boolean).join(", ");
@@ -1568,7 +1647,8 @@ export function AdminAfternoonPage() {
                     );
                   })}
                 </>
-              )}
+                );
+              })()}
             </tbody>
           </table>
         )}

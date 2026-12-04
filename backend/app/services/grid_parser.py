@@ -16,7 +16,7 @@ WEEKDAY_RE = re.compile(r"(?:thứ|thu|t)\s*([2-7]|hai|ba|tư|tu|năm|nam|sáu|s
 PERIOD_RE = re.compile(r"^(?:tiết|tiet|ca|buổi|buoi)?\s*(\d+)(?:\s*\(.*\))?$", re.IGNORECASE)
 GROUP_PAREN_RE = re.compile(r"^(.+?)\(([^)]+)\)(.*)$")
 ALL_GRADE_RE = re.compile(r"^tất\s*cả\s*(10|11|12)$|^tat\s*ca\s*(10|11|12)$", re.IGNORECASE)
-PREFIX_NO_SPACE_RE = re.compile(r"^(Bù|CĐ|CN|TT)([^\s\-].*)$", re.IGNORECASE)
+PREFIX_NO_SPACE_RE = re.compile(r"^(Bù|CĐ|CN|TT|KT(?!PL))([^\s\-].*)$", re.IGNORECASE)
 HSG_RE = re.compile(r"^(HSG)\s*(10|11|12)$", re.IGNORECASE)
 
 WEEKDAY_WORD_MAP = {
@@ -39,10 +39,12 @@ WEEKDAY_WORD_MAP = {
 }
 
 VARIANT_PREFIX_MAP = {
+    "bù cđ": "bu",
     "bù": "bu",
     "cđ": "chuyen_de",
     "cn": "cn",
     "tt": "tt",
+    "kt": "kiem_tra",
 }
 
 EVENT_KEYWORDS = (
@@ -176,12 +178,18 @@ def expand_group_class_tokens(
 
 
 def split_subject_prefix(subject_raw: str) -> tuple[str, str | None, str | None]:
-    """Tách tiền tố Bù/CĐ/CN/TT (kể cả khi dính liền không dấu cách)."""
+    """Tách tiền tố Bù/CĐ/CN/TT/KT (kể cả khi dính liền như KTToán, Bù CĐHoá; không tách KTPL)."""
     text = normalize_inline(subject_raw)
+    if text.lower().startswith("bù cđ"):
+        rest = text[5:].strip()
+        return f"Bù CĐ {rest}", rest, "bu"
     m = PREFIX_NO_SPACE_RE.match(text)
     if m:
         prefix = m.group(1)
         rest = m.group(2).strip()
+        if prefix.lower() == "bù" and rest.lower().startswith("cđ"):
+            inner_rest = rest[2:].strip()
+            return f"Bù CĐ {inner_rest}", inner_rest, "bu"
         return f"{prefix} {rest}", rest, VARIANT_PREFIX_MAP.get(prefix.lower())
     for p_key, v_kind in VARIANT_PREFIX_MAP.items():
         if text.lower().startswith(p_key + " "):
