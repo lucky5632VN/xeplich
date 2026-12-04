@@ -15,12 +15,18 @@ build/
 
 # Database & local env
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 .env
-.env.local
+.env.*
+!.env.example
 *firebase-adminsdk*.json
 service-account*.json
+.firebase/
+*.log
 
 # Node / Frontend
 frontend/node_modules/
