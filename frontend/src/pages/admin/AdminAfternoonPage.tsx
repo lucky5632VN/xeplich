@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, BarChart3, CalendarOff, CheckCircle2, Copy, Eraser, FileSpreadsheet, Lock, Plus, Sparkles, Trash2, Unlock } from "lucide-react";
+import { Ban, BarChart3, CalendarOff, CheckCircle2, Copy, Eraser, FileSpreadsheet, Lock, Plus, Sparkles, Trash2, Unlock, UserSearch } from "lucide-react";
 import { ApiError, apiFetch, getStoredToken } from "../../api/client";
 import type {
   AfternoonRequest,
@@ -95,6 +95,12 @@ export function AdminAfternoonPage() {
   const [showStatsPanel, setShowStatsPanel] = useState(false);
   const [statsTab, setStatsTab] = useState<"teacher" | "class">("teacher");
   const [highlightTeacherId, setHighlightTeacherId] = useState<number | null>(null);
+
+  // Modal tìm GV rảnh / dạy thay tức thì
+  const [showSubModal, setShowSubModal] = useState(false);
+  const [subWeekday, setSubWeekday] = useState<number>(2);
+  const [subPeriodId, setSubPeriodId] = useState<number>(0);
+  const [subSubjectId, setSubSubjectId] = useState<number>(0);
 
   // Form thêm yêu cầu buổi chiều
   const [reqClassId, setReqClassId] = useState<number>(0);
@@ -216,6 +222,29 @@ export function AdminAfternoonPage() {
         .sort((a, b) => a.index_in_session - b.index_in_session),
     [periods, afternoonSession],
   );
+  const effectiveSubPeriodId = subPeriodId || afternoonPeriods[0]?.id || 0;
+
+  const { data: availableTeachers = [], isFetching: loadingAvailableTeachers } = useQuery({
+    queryKey: ["available-teachers", weekId, subWeekday, effectiveSubPeriodId, subSubjectId],
+    queryFn: () => {
+      const params = new URLSearchParams({
+        weekday: String(subWeekday),
+        period_id: String(effectiveSubPeriodId),
+      });
+      if (subSubjectId > 0) params.set("subject_id", String(subSubjectId));
+      return apiFetch<
+        Array<{
+          teacher_id: number;
+          code: string;
+          full_name: string;
+          matches_subject: boolean;
+          week_periods: number;
+          max_periods_per_week: number;
+        }>
+      >(`/school-weeks/${weekId}/available-teachers?${params.toString()}`);
+    },
+    enabled: showSubModal && weekId > 0 && effectiveSubPeriodId > 0,
+  });
 
   const weekdays = useMemo(() => (settings?.active_weekdays ?? [2, 3, 4, 5, 6, 7]).filter((d) => d >= 2 && d <= 7), [settings]);
 
@@ -929,6 +958,56 @@ export function AdminAfternoonPage() {
             <BarChart3 className="w-4 h-4" />
             Theo dõi số tiết
           </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSubModal(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-sm font-medium cursor-pointer"
+            title="Tìm giáo viên đang rảnh ở một tiết cụ thể để phân công dạy thay"
+          >
+            <UserSearch className="w-4 h-4" />
+            Tìm GV dạy thay
+          </button>
+
+          {afternoonEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                const header = activeWeek
+                  ? `📅 TKB CHIỀU TUẦN ${activeWeek.week_number}/${activeWeek.year} (${activeWeek.start_date} → ${activeWeek.end_date})`
+                  : "📅 TKB CHIỀU";
+                const lines: string[] = [header];
+                for (const wd of [2, 3, 4, 5, 6, 7]) {
+                  const dayEntries = afternoonEntries.filter((e) => e.weekday === wd);
+                  if (dayEntries.length === 0) continue;
+                  const dateLabel = activeWeek ? ` (${addDaysIso(activeWeek.start_date, wd - 2)})` : "";
+                  lines.push(`\n*${formatWeekday(wd)}${dateLabel}:*`);
+                  for (const p of afternoonPeriods) {
+                    const pEntries = dayEntries
+                      .filter((e) => e.period_id === p.id)
+                      .sort((a, b) => (classMap[a.class_id]?.name ?? "").localeCompare(classMap[b.class_id]?.name ?? "", "vi"));
+                    if (pEntries.length === 0) continue;
+                    const pLabel = p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`;
+                    const items = pEntries.map(
+                      (e) => `${classMap[e.class_id]?.name ?? ""}: ${subjectMap[e.subject_id]?.name ?? ""} (${teacherMap[e.teacher_id]?.full_name ?? ""})`,
+                    );
+                    lines.push(`- ${pLabel}: ${items.join(" | ")}`);
+                  }
+                }
+                try {
+                  await navigator.clipboard.writeText(lines.join("\n"));
+                  setBanner({ type: "ok", text: "Đã sao chép thông báo TKB Chiều dạng văn bản (dán thẳng vào Zalo)!" });
+                } catch {
+                  setBanner({ type: "err", text: "Trình duyệt chưa cấp quyền sao chép." });
+                }
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 text-sm font-medium cursor-pointer"
+              title="Sao chép toàn bộ TKB Chiều tuần này thành văn bản gọn để gửi nhóm Zalo"
+            >
+              <Copy className="w-4 h-4" />
+              Copy Zalo
+            </button>
+          )}
 
           {blockedSlots.length > 0 && (
             <button
@@ -2412,6 +2491,99 @@ export function AdminAfternoonPage() {
                 className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
               >
                 {createGroupMut.isPending ? "Đang tạo..." : `Tạo buổi ghép (${lgClassIds.length} lớp)`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSubModal && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-xl max-h-[85vh] flex flex-col">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">Tìm Giáo viên rảnh / Dạy thay tức thì</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Lọc những giáo viên không trùng lịch dạy và không báo bận tại khung giờ bạn cần phân công.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSubModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
+              <select
+                value={subWeekday}
+                onChange={(e) => setSubWeekday(Number(e.target.value))}
+                className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+              >
+                {[2, 3, 4, 5, 6, 7].map((wd) => (
+                  <option key={wd} value={wd}>
+                    {formatWeekday(wd)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={effectiveSubPeriodId}
+                onChange={(e) => setSubPeriodId(Number(e.target.value))}
+                className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+              >
+                {afternoonPeriods.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.index_in_session === 1 ? "Chiều - Tiết 1,2" : p.index_in_session === 2 ? "Chiều - Tiết 3,4" : `Chiều - Tiết ${p.index_in_session}`}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={subSubjectId}
+                onChange={(e) => setSubSubjectId(Number(e.target.value))}
+                className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+              >
+                <option value={0}>-- Tất cả môn học --</option>
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Ưu tiên môn: {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {loadingAvailableTeachers ? (
+                <div className="p-6 text-center text-sm text-slate-500">Đang kiểm tra lịch giáo viên...</div>
+              ) : availableTeachers.length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-500">Không có giáo viên nào rảnh ở khung giờ này.</div>
+              ) : (
+                availableTeachers.map((t) => (
+                  <div key={t.teacher_id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm hover:bg-slate-50">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-slate-900">{t.full_name}</span>
+                      <span className="text-xs text-slate-400">({t.code})</span>
+                      {t.matches_subject && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                          Cùng môn
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-600 shrink-0">
+                      Đã xếp tuần này: <b>{t.week_periods}</b> / {t.max_periods_per_week} tiết
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
+              <span>Tìm thấy {availableTeachers.length} giáo viên rảnh (xếp theo cùng môn &amp; ít tiết nhất trước).</span>
+              <button type="button" onClick={() => setShowSubModal(false)} className="px-3 py-1.5 rounded-lg border text-sm text-slate-700 cursor-pointer">
+                Đóng
               </button>
             </div>
           </div>

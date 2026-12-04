@@ -5,7 +5,16 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
-from app.models.timetable import TimetableChangeLog, TimetableEntry, TimetableVersion
+from app.models.academic import Subject, TeacherSubject
+from app.models.schedule_config import Period, SchoolSessionWeekday
+from app.models.teacher import Teacher
+from app.models.timetable import (
+    ClassBlockedSlot,
+    TeacherUnavailability,
+    TimetableChangeLog,
+    TimetableEntry,
+    TimetableVersion,
+)
 from app.models.user import User
 from app.schemas.timetable import (
     ConflictIssueSchema,
@@ -475,4 +484,228 @@ def get_timetable_history(
         .order_by(TimetableChangeLog.id.desc())
     )
     return list(db.execute(stmt).scalars().all())
+
+
+@router.get("/school-weeks/{week_id}/teacher-swap-options")
+def get_teacher_swap_options(
+    week_id: int,
+    entry_id: int = Query(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Gợi ý các phương án dời tiết trống hoặc đổi chéo với đồng nghiệp cùng lớp."""
+    ensure_week_exists(db, week_id)
+    entry = db.get(TimetableEntry, entry_id)
+    if entry is None or entry.school_week_id != week_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tiết dạy trong tuần này.")
+
+    if current_user.role != "admin":
+        if current_user.teacher_id is None or current_user.teacher_id != entry.teacher_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn chỉ được xem gợi ý đổi tiết cho lịch dạy của chính mình.",
+            )
+
+    period_obj = db.get(Period, entry.period_id)
+    if period_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy thông tin tiết học.")
+
+    ctx = load_validation_context(db, week_id)
+    same_session_periods = list(
+        db.scalars(
+            select(Period)
+            .where(Period.session_id == period_obj.session_id)
+            .order_by(Period.index_in_session)
+        ).all()
+    )
+    active_weekdays = list(
+        db.scalars(
+            select(SchoolSessionWeekday.weekday)
+            .where(
+                SchoolSessionWeekday.session_id == period_obj.session_id,
+                SchoolSessionWeekday.is_active.is_(True),
+            )
+            .order_by(SchoolSessionWeekday.weekday)
+        ).all()
+    )
+    if not active_weekdays:
+        active_weekdays = [2, 3, 4, 5, 6, 7]
+
+    blocked_slots = {
+        (b.weekday, b.period_id)
+        for b in db.scalars(
+            select(ClassBlockedSlot).where(
+                ClassBlockedSlot.school_week_id == week_id,
+                ClassBlockedSlot.class_id == entry.class_id,
+            )
+        ).all()
+    }
+    class_entries_by_slot: dict[tuple[int, int], TimetableEntry] = {
+        (e.weekday, e.period_id): e
+        for e in db.scalars(
+            select(TimetableEntry).where(
+                TimetableEntry.school_week_id == week_id,
+                TimetableEntry.class_id == entry.class_id,
+            )
+        ).all()
+    }
+    teacher_names = {t.id: t.full_name for t in db.scalars(select(Teacher)).all()}
+    subject_names = {s.id: s.name for s in db.scalars(select(Subject)).all()}
+
+    move_options: list[dict] = []
+    swap_options: list[dict] = []
+
+    for wd in active_weekdays:
+        for p in same_session_periods:
+            if wd == entry.weekday and p.id == entry.period_id:
+                continue
+            if (wd, p.id) in blocked_slots:
+                continue
+
+            other = class_entries_by_slot.get((wd, p.id))
+            if other is None:
+                res = validate_candidate(
+                    ctx,
+                    CandidateEntry(
+                        entry_id=entry.id,
+                        school_week_id=week_id,
+                        weekday=wd,
+                        period_id=p.id,
+                        class_id=entry.class_id,
+                        subject_id=entry.subject_id,
+                        teacher_id=entry.teacher_id,
+                        room_id=entry.room_id,
+                    ),
+                )
+                if not res.has_hard_errors:
+                    move_options.append(
+                        {
+                            "weekday": wd,
+                            "period_id": p.id,
+                            "period_index": p.index_in_session,
+                            "warnings_count": len(res.soft_warnings),
+                        }
+                    )
+            elif other.teacher_id != entry.teacher_id and not other.is_locked:
+                res_me = validate_candidate(
+                    ctx,
+                    CandidateEntry(
+                        entry_id=other.id,
+                        school_week_id=week_id,
+                        weekday=other.weekday,
+                        period_id=other.period_id,
+                        class_id=entry.class_id,
+                        subject_id=entry.subject_id,
+                        teacher_id=entry.teacher_id,
+                        room_id=entry.room_id,
+                    ),
+                )
+                res_other = validate_candidate(
+                    ctx,
+                    CandidateEntry(
+                        entry_id=entry.id,
+                        school_week_id=week_id,
+                        weekday=entry.weekday,
+                        period_id=entry.period_id,
+                        class_id=other.class_id,
+                        subject_id=other.subject_id,
+                        teacher_id=other.teacher_id,
+                        room_id=other.room_id,
+                    ),
+                )
+                if not res_me.has_hard_errors and not res_other.has_hard_errors:
+                    swap_options.append(
+                        {
+                            "other_entry_id": other.id,
+                            "weekday": other.weekday,
+                            "period_id": other.period_id,
+                            "period_index": p.index_in_session,
+                            "other_teacher_id": other.teacher_id,
+                            "other_teacher_name": teacher_names.get(other.teacher_id, f"GV #{other.teacher_id}"),
+                            "other_subject_id": other.subject_id,
+                            "other_subject_name": subject_names.get(other.subject_id, f"Môn #{other.subject_id}"),
+                        }
+                    )
+
+    return {
+        "entry_id": entry.id,
+        "class_id": entry.class_id,
+        "move_options": move_options,
+        "swap_options": swap_options,
+    }
+
+
+@router.get("/school-weeks/{week_id}/available-teachers")
+def get_available_teachers(
+    week_id: int,
+    weekday: int = Query(..., ge=2, le=8),
+    period_id: int = Query(...),
+    subject_id: int | None = Query(default=None),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """Tìm danh sách giáo viên đang rảnh (không trùng tiết, không báo bận) tại một khung giờ cụ thể."""
+    ensure_week_exists(db, week_id)
+    period_obj = db.get(Period, period_id)
+    if period_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tiết học.")
+
+    week_entries = list(
+        db.scalars(select(TimetableEntry).where(TimetableEntry.school_week_id == week_id)).all()
+    )
+    busy_teachers = {
+        e.teacher_id for e in week_entries if e.weekday == weekday and e.period_id == period_id
+    }
+    week_counts: dict[int, int] = {}
+    for e in week_entries:
+        week_counts[e.teacher_id] = week_counts.get(e.teacher_id, 0) + 1
+
+    unavail_rows = list(
+        db.scalars(
+            select(TeacherUnavailability).where(
+                TeacherUnavailability.weekday == weekday,
+                TeacherUnavailability.status == "approved",
+            )
+        ).all()
+    )
+    unavailable_teachers = {
+        u.teacher_id
+        for u in unavail_rows
+        if (u.school_week_id is None or u.school_week_id == week_id)
+        and (
+            (u.period_id is None and u.session_id is None)
+            or u.period_id == period_id
+            or u.session_id == period_obj.session_id
+        )
+    }
+
+    subject_teacher_ids: set[int] = set()
+    if subject_id is not None:
+        subject_teacher_ids = {
+            ts.teacher_id
+            for ts in db.scalars(
+                select(TeacherSubject).where(TeacherSubject.subject_id == subject_id)
+            ).all()
+        }
+
+    teachers = list(
+        db.scalars(select(Teacher).where(Teacher.is_active.is_(True)).order_by(Teacher.full_name)).all()
+    )
+    available: list[dict] = []
+    for t in teachers:
+        if t.id in busy_teachers or t.id in unavailable_teachers:
+            continue
+        available.append(
+            {
+                "teacher_id": t.id,
+                "code": t.code,
+                "full_name": t.full_name,
+                "matches_subject": t.id in subject_teacher_ids,
+                "week_periods": week_counts.get(t.id, 0),
+                "max_periods_per_week": max(0, t.max_periods_per_week - (t.reduction_periods or 0)),
+            }
+        )
+
+    available.sort(key=lambda item: (not item["matches_subject"], item["week_periods"], item["full_name"]))
+    return available
 

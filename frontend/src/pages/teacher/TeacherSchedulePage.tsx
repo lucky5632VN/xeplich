@@ -26,6 +26,32 @@ const KIND_BADGE: Record<string, { label: string; cls: string }> = {
   normal: { label: "Thường", cls: "bg-emerald-100 text-emerald-800" },
 };
 
+interface TeacherSwapOptionsResponse {
+  entry_id: number;
+  class_id: number;
+  move_options: Array<{ weekday: number; period_id: number; period_index: number; warnings_count: number }>;
+  swap_options: Array<{
+    other_entry_id: number;
+    weekday: number;
+    period_id: number;
+    period_index: number;
+    other_teacher_id: number;
+    other_teacher_name: string;
+    other_subject_id: number;
+    other_subject_name: string;
+  }>;
+}
+
+function formatIcsDateTime(startDateIso: string, weekday: number, timeStr: string | null | undefined, fallback: string): string {
+  const [y, m, d] = startDateIso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + (weekday - 2));
+  const yyyy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  const cleanTime = (timeStr || fallback).slice(0, 5).replace(":", "");
+  return `${yyyy}${mm}${dd}T${cleanTime}00`;
+}
+
 export function TeacherSchedulePage() {
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -39,6 +65,7 @@ export function TeacherSchedulePage() {
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [curPwd, setCurPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
+  const [swapTargetEntry, setSwapTargetEntry] = useState<TimetableEntry | null>(null);
 
   const { data: weeks = [] } = useQuery({ queryKey: ["weeks"], queryFn: () => apiFetch<SchoolWeek[]>("/school-weeks") });
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
@@ -101,6 +128,15 @@ export function TeacherSchedulePage() {
     queryKey: ["afternoon-requests", weekId],
     queryFn: () => apiFetch<AfternoonRequest[]>(`/school-weeks/${weekId}/afternoon-requests`),
     enabled: weekId > 0,
+  });
+
+  const { data: swapOptions, isFetching: loadingSwapOptions } = useQuery({
+    queryKey: ["teacher-swap-options", weekId, swapTargetEntry?.id],
+    queryFn: () =>
+      apiFetch<TeacherSwapOptionsResponse>(
+        `/school-weeks/${weekId}/teacher-swap-options?entry_id=${swapTargetEntry!.id}`,
+      ),
+    enabled: weekId > 0 && swapTargetEntry !== null,
   });
 
   const addUnavail = useMutation({
@@ -240,6 +276,60 @@ export function TeacherSchedulePage() {
     return m;
   }, [prevEntries]);
 
+  const activeWeek = weeks.find((w) => w.id === weekId);
+
+  const handleExportIcs = () => {
+    if (!activeWeek || entries.length === 0) {
+      setMsg({ type: "err", text: "Chưa có tiết dạy trong tuần này để xuất lịch." });
+      return;
+    }
+    const lines: string[] = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//XepLich//TeacherSchedule//VI",
+      "CALSCALE:GREGORIAN",
+    ];
+    for (const e of entries) {
+      const p = periodMap[e.period_id];
+      const dtStart = formatIcsDateTime(activeWeek.start_date, e.weekday, p?.start_time, "14:00");
+      const dtEnd = formatIcsDateTime(activeWeek.start_date, e.weekday, p?.end_time, "15:30");
+      const subj = subjectMap[e.subject_id]?.name ?? `Môn #${e.subject_id}`;
+      const cls = classMap[e.class_id]?.name ?? `Lớp #${e.class_id}`;
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:tkb-w${activeWeek.id}-e${e.id}@xeplich`,
+        `DTSTART;TZID=Asia/Ho_Chi_Minh:${dtStart}`,
+        `DTEND;TZID=Asia/Ho_Chi_Minh:${dtEnd}`,
+        `SUMMARY:${subj} - Lớp ${cls}`,
+        `DESCRIPTION:Tuần ${activeWeek.week_number}/${activeWeek.year}${e.note ? ` · ${e.note}` : ""}`,
+        "BEGIN:VALARM",
+        "TRIGGER:-PT15M",
+        "ACTION:DISPLAY",
+        `DESCRIPTION:Sắp đến giờ dạy ${subj} lớp ${cls}`,
+        "END:VALARM",
+        "END:VEVENT",
+      );
+    }
+    lines.push("END:VCALENDAR");
+    const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `TKB_Tuan_${activeWeek.week_number}_${myProfile?.code ?? "GV"}.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMsg({ type: "ok", text: "Đã tải file lịch (.ics). Mở file để thêm vào Google/Apple Calendar!" });
+  };
+
+  const handleCopySwapMessage = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMsg({ type: "ok", text: "Đã sao chép tin nhắn mẫu vào bộ nhớ tạm!" });
+    } catch {
+      setMsg({ type: "err", text: "Trình duyệt chưa cấp quyền sao chép." });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -261,13 +351,29 @@ export function TeacherSchedulePage() {
             </div>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => setShowPwdModal(true)}
-          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
-        >
-          Đổi mật khẩu
-        </button>
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            onClick={handleExportIcs}
+            className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 cursor-pointer"
+          >
+            Tải lịch (.ics)
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+          >
+            In / Lưu PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPwdModal(true)}
+            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+          >
+            Đổi mật khẩu
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -389,7 +495,12 @@ export function TeacherSchedulePage() {
                         className={`p-2 border-l border-slate-200 ${isChanged ? "bg-amber-50/70 ring-1 ring-inset ring-amber-300" : ""}`}
                       >
                         {cellEntries.length > 0 ? (
-                          <div className="space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSwapTargetEntry(e)}
+                            title="Bấm để xem gợi ý đổi tiết / dời tiết"
+                            className="w-full text-left space-y-0.5 rounded p-0.5 hover:bg-blue-50/80 transition cursor-pointer"
+                          >
                             <div className="flex items-center gap-1 flex-wrap">
                               <span className="font-semibold text-slate-900">{subjectMap[e.subject_id]?.name}</span>
                               {badge && (
@@ -411,7 +522,7 @@ export function TeacherSchedulePage() {
                             <div className="text-xs text-slate-600">
                               Lớp {cellEntries.map((ce) => classMap[ce.class_id]?.name).filter(Boolean).join(", ")}
                             </div>
-                          </div>
+                          </button>
                         ) : (
                           <span className="text-xs text-slate-300">--</span>
                         )}
@@ -620,6 +731,115 @@ export function TeacherSchedulePage() {
               </label>
             </div>
           )}
+        </div>
+      )}
+
+      {swapTargetEntry && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl max-h-[85vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">Gợi ý Đổi tiết / Dời tiết thông minh</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Lớp <b>{classMap[swapTargetEntry.class_id]?.name}</b> · Môn{" "}
+                  <b>{subjectMap[swapTargetEntry.subject_id]?.name}</b> · {formatWeekday(swapTargetEntry.weekday)} (Tiết{" "}
+                  {periodMap[swapTargetEntry.period_id]?.index_in_session ?? swapTargetEntry.period_id})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSwapTargetEntry(null)}
+                className="text-slate-400 hover:text-slate-700 text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {loadingSwapOptions ? (
+              <div className="text-sm text-slate-500 py-4 text-center">Đang tìm phương án hợp lệ...</div>
+            ) : !swapOptions ? null : (
+              <div className="space-y-4 text-sm">
+                <div>
+                  <div className="font-semibold text-emerald-700 mb-1.5">
+                    1. Dời sang tiết trống của lớp ({swapOptions.move_options.length})
+                  </div>
+                  {swapOptions.move_options.length === 0 ? (
+                    <div className="text-xs text-slate-500">Không có ô trống phù hợp trong tuần này.</div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {swapOptions.move_options.slice(0, 5).map((opt) => {
+                        const slotLabel =
+                          opt.period_index === 1 ? "Tiết 1,2" : opt.period_index === 2 ? "Tiết 3,4" : `Tiết ${opt.period_index}`;
+                        const msgText = `Chào thầy/cô quản lý TKB, em xin phép dời tiết ${subjectMap[swapTargetEntry.subject_id]?.name ?? ""} lớp ${classMap[swapTargetEntry.class_id]?.name ?? ""} từ ${formatWeekday(swapTargetEntry.weekday)} sang ${formatWeekday(opt.weekday)} (${slotLabel}) tuần ${activeWeek?.week_number ?? ""}.`;
+                        return (
+                          <div
+                            key={`${opt.weekday}-${opt.period_id}`}
+                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200"
+                          >
+                            <span className="text-xs text-emerald-900">
+                              <b>{formatWeekday(opt.weekday)}</b> · {slotLabel} (Lớp trống, bạn rảnh)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySwapMessage(msgText)}
+                              className="px-2 py-1 rounded bg-white border border-emerald-300 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              Copy tin nhắn
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="font-semibold text-blue-700 mb-1.5">
+                    2. Đổi chéo với đồng nghiệp cùng lớp ({swapOptions.swap_options.length})
+                  </div>
+                  {swapOptions.swap_options.length === 0 ? (
+                    <div className="text-xs text-slate-500">Chưa có đồng nghiệp cùng lớp nào rảnh chéo hai chiều.</div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {swapOptions.swap_options.slice(0, 6).map((opt) => {
+                        const slotLabel =
+                          opt.period_index === 1 ? "Tiết 1,2" : opt.period_index === 2 ? "Tiết 3,4" : `Tiết ${opt.period_index}`;
+                        const msgText = `Chào thầy/cô ${opt.other_teacher_name}, em xin phép đổi tiết lớp ${classMap[swapTargetEntry.class_id]?.name ?? ""} tuần ${activeWeek?.week_number ?? ""}: em dạy bù vào ${formatWeekday(opt.weekday)} (${slotLabel}), thầy/cô dạy thay em vào ${formatWeekday(swapTargetEntry.weekday)} nhé!`;
+                        return (
+                          <div
+                            key={opt.other_entry_id}
+                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-blue-50 border border-blue-200"
+                          >
+                            <div className="text-xs text-blue-950">
+                              Đổi với <b>{opt.other_teacher_name}</b> ({opt.other_subject_name}) ·{" "}
+                              <b>{formatWeekday(opt.weekday)}</b> ({slotLabel})
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySwapMessage(msgText)}
+                              className="px-2 py-1 rounded bg-white border border-blue-300 text-xs font-medium text-blue-800 hover:bg-blue-100 cursor-pointer shrink-0"
+                            >
+                              Copy tin nhắn
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setSwapTargetEntry(null)}
+                className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
