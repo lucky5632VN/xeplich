@@ -65,9 +65,37 @@ def create_lesson_group(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy môn học.")
 
     unique_class_ids = list(dict.fromkeys(payload.class_ids))
+    if payload.kind != "hsg" and len(unique_class_ids) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Cần chọn ít nhất 1 lớp (trừ lịch Bồi dưỡng HSG).",
+        )
     for cid in unique_class_ids:
         if db.get(SchoolClass, cid) is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Không tìm thấy lớp #{cid}.")
+
+    if len(unique_class_ids) == 0:
+        busy_entry = db.scalar(
+            select(TimetableEntry).where(
+                TimetableEntry.school_week_id == payload.school_week_id,
+                TimetableEntry.weekday == payload.weekday,
+                TimetableEntry.period_id == payload.period_id,
+                TimetableEntry.teacher_id == payload.teacher_id,
+            )
+        )
+        busy_group = db.scalar(
+            select(LessonGroup).where(
+                LessonGroup.school_week_id == payload.school_week_id,
+                LessonGroup.weekday == payload.weekday,
+                LessonGroup.period_id == payload.period_id,
+                LessonGroup.teacher_id == payload.teacher_id,
+            )
+        )
+        if busy_entry is not None or busy_group is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Giáo viên đã có lịch dạy ở khung giờ này.",
+            )
 
     group = LessonGroup(
         school_week_id=payload.school_week_id,

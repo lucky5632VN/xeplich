@@ -53,7 +53,7 @@ class LessonGroupCreate(BaseModel):
     teacher_id: int
     subject_id: int
     kind: str = Field(default="normal", pattern="^(normal|makeup|hsg|support|exam_prep|gdqp)$")
-    class_ids: list[int] = Field(..., min_length=1)
+    class_ids: list[int] = Field(default_factory=list)
 
 
 class LessonGroupResponse(BaseModel):

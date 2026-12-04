@@ -42,16 +42,6 @@ interface TeacherSwapOptionsResponse {
   }>;
 }
 
-function formatIcsDateTime(startDateIso: string, weekday: number, timeStr: string | null | undefined, fallback: string): string {
-  const [y, m, d] = startDateIso.split("-").map(Number);
-  const dt = new Date(y, m - 1, d + (weekday - 2));
-  const yyyy = dt.getFullYear();
-  const mm = String(dt.getMonth() + 1).padStart(2, "0");
-  const dd = String(dt.getDate()).padStart(2, "0");
-  const cleanTime = (timeStr || fallback).slice(0, 5).replace(":", "");
-  return `${yyyy}${mm}${dd}T${cleanTime}00`;
-}
-
 export function TeacherSchedulePage() {
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -276,51 +266,6 @@ export function TeacherSchedulePage() {
     return m;
   }, [prevEntries]);
 
-  const activeWeek = weeks.find((w) => w.id === weekId);
-
-  const handleExportIcs = () => {
-    if (!activeWeek || entries.length === 0) {
-      setMsg({ type: "err", text: "Chưa có tiết dạy trong tuần này để xuất lịch." });
-      return;
-    }
-    const lines: string[] = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//XepLich//TeacherSchedule//VI",
-      "CALSCALE:GREGORIAN",
-    ];
-    for (const e of entries) {
-      const p = periodMap[e.period_id];
-      const dtStart = formatIcsDateTime(activeWeek.start_date, e.weekday, p?.start_time, "14:00");
-      const dtEnd = formatIcsDateTime(activeWeek.start_date, e.weekday, p?.end_time, "15:30");
-      const subj = subjectMap[e.subject_id]?.name ?? `Môn #${e.subject_id}`;
-      const cls = classMap[e.class_id]?.name ?? `Lớp #${e.class_id}`;
-      lines.push(
-        "BEGIN:VEVENT",
-        `UID:tkb-w${activeWeek.id}-e${e.id}@xeplich`,
-        `DTSTART;TZID=Asia/Ho_Chi_Minh:${dtStart}`,
-        `DTEND;TZID=Asia/Ho_Chi_Minh:${dtEnd}`,
-        `SUMMARY:${subj} - Lớp ${cls}`,
-        `DESCRIPTION:Tuần ${activeWeek.week_number}/${activeWeek.year}${e.note ? ` · ${e.note}` : ""}`,
-        "BEGIN:VALARM",
-        "TRIGGER:-PT15M",
-        "ACTION:DISPLAY",
-        `DESCRIPTION:Sắp đến giờ dạy ${subj} lớp ${cls}`,
-        "END:VALARM",
-        "END:VEVENT",
-      );
-    }
-    lines.push("END:VCALENDAR");
-    const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `TKB_Tuan_${activeWeek.week_number}_${myProfile?.code ?? "GV"}.ics`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setMsg({ type: "ok", text: "Đã tải file lịch (.ics). Mở file để thêm vào Google/Apple Calendar!" });
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -342,29 +287,13 @@ export function TeacherSchedulePage() {
             </div>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 print:hidden">
-          <button
-            type="button"
-            onClick={handleExportIcs}
-            className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 cursor-pointer"
-          >
-            Tải lịch (.ics)
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
-          >
-            In / Lưu PDF
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPwdModal(true)}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
-          >
-            Đổi mật khẩu
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowPwdModal(true)}
+          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+        >
+          Đổi mật khẩu
+        </button>
       </div>
 
       {msg && (

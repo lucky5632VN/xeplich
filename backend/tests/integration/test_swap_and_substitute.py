@@ -128,3 +128,50 @@ def test_teacher_swap_options_and_available_teachers(tmp_path: Path):
             headers=gv1_headers,
         )
         assert r_gv_avail.status_code == 403
+
+        # 5. Tạo lịch HSG không cần chọn lớp (class_ids=[]) -> 201, trùng GV -> 409, loại khác rỗng -> 422
+        r_hsg = client.post(
+            "/api/v1/lesson-groups",
+            json={
+                "school_week_id": week_id,
+                "weekday": 3,
+                "period_id": p1_id,
+                "teacher_id": t1.id,
+                "subject_id": s1.id,
+                "kind": "hsg",
+                "class_ids": [],
+            },
+            headers=admin_headers,
+        )
+        assert r_hsg.status_code == 201, r_hsg.text
+        assert r_hsg.json()["class_ids"] == []
+
+        r_hsg_dup = client.post(
+            "/api/v1/lesson-groups",
+            json={
+                "school_week_id": week_id,
+                "weekday": 3,
+                "period_id": p1_id,
+                "teacher_id": t1.id,
+                "subject_id": s1.id,
+                "kind": "hsg",
+                "class_ids": [],
+            },
+            headers=admin_headers,
+        )
+        assert r_hsg_dup.status_code == 409
+
+        r_support_empty = client.post(
+            "/api/v1/lesson-groups",
+            json={
+                "school_week_id": week_id,
+                "weekday": 3,
+                "period_id": p1_id,
+                "teacher_id": t3.id,
+                "subject_id": s1.id,
+                "kind": "support",
+                "class_ids": [],
+            },
+            headers=admin_headers,
+        )
+        assert r_support_empty.status_code == 422

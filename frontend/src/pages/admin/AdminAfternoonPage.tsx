@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, BarChart3, CalendarOff, CheckCircle2, Copy, Eraser, FileSpreadsheet, Lock, Plus, Sparkles, Trash2, Unlock, UserSearch } from "lucide-react";
+import { Ban, BarChart3, CalendarOff, CheckCircle2, Copy, Eraser, FileSpreadsheet, Lock, Plus, Printer, Sparkles, Trash2, Unlock, UserSearch } from "lucide-react";
 import { ApiError, apiFetch, getStoredToken } from "../../api/client";
 import type {
   AfternoonRequest,
@@ -41,10 +41,13 @@ function formatGroupLabel(
   classIds: number[],
   classMap: Record<number, SchoolClass>,
   allClasses: SchoolClass[],
+  kind?: string,
 ): { shortLabel: string; fullNames: string } {
   const names = classIds.map((cid) => classMap[cid]?.name).filter((n): n is string => Boolean(n));
   const fullNames = names.join(", ");
-  if (names.length === 0) return { shortLabel: subjName, fullNames: "" };
+  if (names.length === 0) {
+    return { shortLabel: kind === "hsg" ? `HSG ${subjName}` : subjName, fullNames: kind === "hsg" ? `Đội tuyển HSG ${subjName}` : "" };
+  }
 
   const grades = new Set(
     classIds.map((cid) => {
@@ -807,6 +810,34 @@ export function AdminAfternoonPage() {
     [entries, afternoonPeriodIdsSet],
   );
 
+  const classLockSummaryMap = useMemo(() => {
+    const map = new Map<number, { count: number; allLocked: boolean }>();
+    for (const e of afternoonEntries) {
+      const cur = map.get(e.class_id) ?? { count: 0, allLocked: true };
+      cur.count += 1;
+      if (!e.is_locked) cur.allLocked = false;
+      map.set(e.class_id, cur);
+    }
+    return map;
+  }, [afternoonEntries]);
+
+  const busyClassIdsForGroupSlot = useMemo(() => {
+    const effPid = lgPeriodId || afternoonPeriods[0]?.id || 0;
+    const set = new Set<number>();
+    for (const e of entries) {
+      if (e.weekday === lgWeekday && e.period_id === effPid) set.add(e.class_id);
+    }
+    return set;
+  }, [entries, lgWeekday, lgPeriodId, afternoonPeriods]);
+
+  const assignmentByPairMap = useMemo(() => {
+    const m = new Map<string, Assignment>();
+    for (const a of assignments) {
+      m.set(`${a.class_id}-${a.subject_id}`, a);
+    }
+    return m;
+  }, [assignments]);
+
   const teacherStatsRows = useMemo(() => {
     const counts = new Map<number, number>();
     const dayCounts = new Map<string, number>();
@@ -1028,6 +1059,16 @@ export function AdminAfternoonPage() {
           >
             <BarChart3 className="w-4 h-4" />
             Theo dõi số tiết
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium cursor-pointer print:hidden"
+            title="In lịch buổi chiều đang xem (theo Lớp hoặc theo GV)"
+          >
+            <Printer className="w-4 h-4" />
+            In lịch
           </button>
 
           <button
@@ -1414,11 +1455,11 @@ export function AdminAfternoonPage() {
                   <td className="sticky left-0 z-10 bg-white border border-slate-300 px-1.5 py-1.5 font-semibold text-slate-900">
                     <div className="flex items-center justify-between gap-1">
                       <span>{cls.name}</span>
-                      <div className="flex items-center gap-0.5">
+                      <div className="flex items-center gap-0.5 print:hidden">
                         {(() => {
-                          const clsEntries = afternoonEntries.filter((e) => e.class_id === cls.id);
-                          const allClsLocked = clsEntries.length > 0 && clsEntries.every((e) => e.is_locked);
-                          if (clsEntries.length === 0) return null;
+                          const clsStat = classLockSummaryMap.get(cls.id);
+                          if (!clsStat || clsStat.count === 0) return null;
+                          const allClsLocked = clsStat.allLocked;
                           return (
                             <button
                               type="button"
@@ -1650,7 +1691,7 @@ export function AdminAfternoonPage() {
                   {crossGroups.map((lg) => {
                     const subj = subjectMap[lg.subject_id];
                     const tch = teacherMap[lg.teacher_id];
-                    const { shortLabel, fullNames } = formatGroupLabel(subj?.name ?? "Nhóm", lg.class_ids, classMap, classes);
+                    const { shortLabel, fullNames } = formatGroupLabel(subj?.name ?? "Nhóm", lg.class_ids, classMap, classes, lg.kind);
                     return (
                       <tr key={`lg-${lg.id}`} className="bg-indigo-50/40">
                         <td
@@ -1710,7 +1751,7 @@ export function AdminAfternoonPage() {
         const existingNonMakeup = nonMakeupPeriodsByPair.get(`${activeReqClsId}-${activeReqSubjId}`) ?? 0;
         const willExceedTt29 = reqKind !== "makeup" && existingNonMakeup >= 2;
         return (
-      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 print:hidden">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-bold text-slate-900">
@@ -1859,7 +1900,7 @@ export function AdminAfternoonPage() {
                 .map((r) => {
                   const cls = classMap[r.class_id];
                   const subj = subjectMap[r.subject_id];
-                  const asn = assignments.find((a) => a.class_id === r.class_id && a.subject_id === r.subject_id);
+                  const asn = assignmentByPairMap.get(`${r.class_id}-${r.subject_id}`);
                   const tch = asn ? teacherMap[asn.teacher_id] : undefined;
                   const kindMeta = KIND_LABELS[r.kind] ?? KIND_LABELS.normal;
                   return (
@@ -2676,13 +2717,19 @@ export function AdminAfternoonPage() {
               </div>
               <div className="col-span-2">
                 <label className="block text-xs text-slate-600 mb-1">
-                  Chọn các lớp học chung ({lgClassIds.length} lớp){lgKind === "exam_prep" ? " · Chỉ hiện Khối 12" : ""}
+                  {lgKind === "hsg"
+                    ? `Chọn lớp (không bắt buộc với Đội tuyển HSG — đã chọn ${lgClassIds.length} lớp)`
+                    : `Chọn các lớp học chung (${lgClassIds.length} lớp)${lgKind === "exam_prep" ? " · Chỉ hiện Khối 12" : ""}`}
                 </label>
+                {lgKind === "hsg" && (
+                  <p className="text-[11px] text-violet-700 mb-1.5">
+                    Đội tuyển HSG không gắn cố định 1 lớp — bạn có thể bấm tạo ngay mà không cần chọn lớp.
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2">
                   {groupEligibleClasses.map((c) => {
                     const checked = lgClassIds.includes(c.id);
-                    const effPid = lgPeriodId || afternoonPeriods[0]?.id || 0;
-                    const busy = entries.some((e) => e.weekday === lgWeekday && e.period_id === effPid && e.class_id === c.id);
+                    const busy = busyClassIdsForGroupSlot.has(c.id);
                     return (
                       <label key={c.id} className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border cursor-pointer ${checked ? "bg-violet-100 border-violet-400 text-violet-900" : busy ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-slate-50 border-slate-200"}`}>
                         <input
@@ -2709,10 +2756,14 @@ export function AdminAfternoonPage() {
               <button
                 type="button"
                 onClick={() => createGroupMut.mutate()}
-                disabled={createGroupMut.isPending || lgClassIds.length < 2}
+                disabled={createGroupMut.isPending || (lgKind !== "hsg" && lgClassIds.length < 2)}
                 className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
               >
-                {createGroupMut.isPending ? "Đang tạo..." : `Tạo buổi ghép (${lgClassIds.length} lớp)`}
+                {createGroupMut.isPending
+                  ? "Đang tạo..."
+                  : lgKind === "hsg" && lgClassIds.length === 0
+                    ? "Tạo lịch HSG"
+                    : `Tạo buổi ghép (${lgClassIds.length} lớp)`}
               </button>
             </div>
           </div>
