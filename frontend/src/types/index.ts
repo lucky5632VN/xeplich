@@ -108,6 +108,7 @@ export interface TimetableEntry {
   subject_id: number;
   teacher_id: number;
   room_id: number | null;
+  lesson_group_id?: number | null;
   is_locked: boolean;
   note: string | null;
 }

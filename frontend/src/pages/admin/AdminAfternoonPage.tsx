@@ -36,6 +36,35 @@ function addDaysIso(startIso: string, offsetDays: number): string {
   return `${dd}/${mm}`;
 }
 
+function formatGroupLabel(
+  subjName: string,
+  classIds: number[],
+  classMap: Record<number, SchoolClass>,
+  allClasses: SchoolClass[],
+): { shortLabel: string; fullNames: string } {
+  const names = classIds.map((cid) => classMap[cid]?.name).filter((n): n is string => Boolean(n));
+  const fullNames = names.join(", ");
+  if (names.length === 0) return { shortLabel: subjName, fullNames: "" };
+
+  const grades = new Set(
+    classIds.map((cid) => {
+      const c = classMap[cid];
+      return c ? (String(c.grade ?? "") || c.name.slice(0, 2)) : "";
+    }),
+  );
+  if (grades.size === 1) {
+    const g = Array.from(grades)[0];
+    const gradeClasses = allClasses.filter((c) => c.is_active && (String(c.grade ?? "") || c.name.slice(0, 2)) === g);
+    if (gradeClasses.length > 0 && gradeClasses.every((c) => classIds.includes(c.id))) {
+      return { shortLabel: `${subjName} (Tất cả ${g})`, fullNames };
+    }
+  }
+  if (names.length <= 3) {
+    return { shortLabel: `${subjName} (${names.join(", ")})`, fullNames };
+  }
+  return { shortLabel: `${subjName} (${names.slice(0, 2).join(", ")} +${names.length - 2})`, fullNames };
+}
+
 export function AdminAfternoonPage() {
   const qc = useQueryClient();
   const [selectedWeekId, setSelectedWeekId] = useState<number>(0);
@@ -1457,6 +1486,17 @@ export function AdminAfternoonPage() {
                       }
 
                       if (entry) {
+                        if (entry.lesson_group_id != null) {
+                          return (
+                            <td
+                              key={`${cls.id}-${wd}-${p.id}`}
+                              className="border border-slate-300 px-1.5 py-1 text-center bg-white"
+                              title="Học ghép (hiển thị tại mục Lớp ghép bên dưới)"
+                            >
+                              &nbsp;
+                            </td>
+                          );
+                        }
                         const subj = subjectMap[entry.subject_id];
                         const tch = teacherMap[entry.teacher_id];
                         const reqInfo = reqKindLookup.get(`${cls.id}-${entry.subject_id}`);
@@ -1541,14 +1581,15 @@ export function AdminAfternoonPage() {
                     {gradeGroups.map((lg) => {
                       const subj = subjectMap[lg.subject_id];
                       const tch = teacherMap[lg.teacher_id];
-                      const clsNames = lg.class_ids.map((cid) => classMap[cid]?.name).filter(Boolean).join(", ");
+                      const { shortLabel, fullNames } = formatGroupLabel(subj?.name ?? "Nhóm", lg.class_ids, classMap, classes);
                       return (
                         <tr key={`lg-${lg.id}`} className="bg-indigo-50/40">
-                          <td className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900">
+                          <td
+                            className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900 whitespace-nowrap"
+                            title={fullNames}
+                          >
                             <div className="flex items-center justify-between gap-2">
-                              <span>
-                                {subj?.name ?? "Nhóm"} ({clsNames})
-                              </span>
+                              <span>{shortLabel}</span>
                               <button
                                 type="button"
                                 onClick={() => deleteGroupMut.mutate(lg.id)}
@@ -1609,14 +1650,15 @@ export function AdminAfternoonPage() {
                   {crossGroups.map((lg) => {
                     const subj = subjectMap[lg.subject_id];
                     const tch = teacherMap[lg.teacher_id];
-                    const clsNames = lg.class_ids.map((cid) => classMap[cid]?.name).filter(Boolean).join(", ");
+                    const { shortLabel, fullNames } = formatGroupLabel(subj?.name ?? "Nhóm", lg.class_ids, classMap, classes);
                     return (
                       <tr key={`lg-${lg.id}`} className="bg-indigo-50/40">
-                        <td className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900">
+                        <td
+                          className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900 whitespace-nowrap"
+                          title={fullNames}
+                        >
                           <div className="flex items-center justify-between gap-2">
-                            <span>
-                              {subj?.name ?? "Nhóm"} ({clsNames})
-                            </span>
+                            <span>{shortLabel}</span>
                             <button
                               type="button"
                               onClick={() => deleteGroupMut.mutate(lg.id)}
