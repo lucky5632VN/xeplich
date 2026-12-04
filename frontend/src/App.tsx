@@ -7,7 +7,6 @@ import { LoginPage } from "./pages/LoginPage";
 import { AdminDataPage } from "./pages/admin/AdminDataPage";
 import { AdminExcelPage } from "./pages/admin/AdminExcelPage";
 import { AdminAfternoonPage } from "./pages/admin/AdminAfternoonPage";
-import { AdminTimetablePage } from "./pages/admin/AdminTimetablePage";
 import { TeacherSchedulePage } from "./pages/teacher/TeacherSchedulePage";
 
 const queryClient = new QueryClient();
@@ -47,14 +46,7 @@ export default function App() {
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/" element={<HomeRedirect />} />
-            <Route
-              path="/admin/timetable"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <AdminTimetablePage />
-                </ProtectedRoute>
-              }
-            />
+            <Route path="/admin/timetable" element={<Navigate to="/admin/afternoon" replace />} />
             <Route
               path="/admin/afternoon"
               element={

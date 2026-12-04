@@ -18,7 +18,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const me = await login(username.trim(), password);
-      navigate(me.role === "admin" ? "/admin/timetable" : "/teacher/schedule");
+      navigate(me.role === "admin" ? "/admin/afternoon" : "/teacher/schedule");
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
