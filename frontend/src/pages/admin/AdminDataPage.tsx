@@ -377,9 +377,9 @@ export function AdminDataPage() {
       }
       return apiFetch(`/school-weeks/${activeP34WeekId}/rules`, {
         method: "PUT",
-        body: JSON.stringify({
-          rules: [{ rule_key: "afternoon_allow_p34_class_ids", value: Array.from(curSet), scope_type: "school" }],
-        }),
+        body: JSON.stringify([
+          { rule_key: "afternoon_allow_p34_class_ids", value: Array.from(curSet), scope_type: "school" },
+        ]),
       });
     },
     onSuccess: (_res, vars) => {

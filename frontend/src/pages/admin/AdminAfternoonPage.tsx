@@ -61,6 +61,7 @@ export function AdminAfternoonPage() {
   const [lgKind, setLgKind] = useState<"normal" | "makeup" | "hsg" | "support" | "exam_prep">("support");
   const [lgClassIds, setLgClassIds] = useState<number[]>([]);
   const [lgTeacherSearch, setLgTeacherSearch] = useState<string>("");
+  const [lgError, setLgError] = useState<string | null>(null);
 
   // Modal chỉnh ô trực tiếp trên lưới chiều
   const [editingCell, setEditingCell] = useState<{
@@ -537,6 +538,7 @@ export function AdminAfternoonPage() {
 
   const createGroupMut = useMutation({
     mutationFn: async () => {
+      setLgError(null);
       return apiFetch("/lesson-groups", {
         method: "POST",
         body: JSON.stringify({
@@ -553,11 +555,18 @@ export function AdminAfternoonPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["timetable", weekId] });
       qc.invalidateQueries({ queryKey: ["lesson-groups", weekId] });
+      setLgError(null);
       setShowGroupModal(false);
       setBanner({ type: "ok", text: `Đã tạo buổi học ghép cho ${lgClassIds.length} lớp.` });
     },
     onError: (e: unknown) => {
-      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thể tạo buổi học ghép." });
+      if (e instanceof ApiError) {
+        const d = e.detail as { message?: string; hard_errors?: Array<{ message: string }> } | undefined;
+        const reasons = d?.hard_errors?.map((h) => h.message).join("; ");
+        setLgError(reasons ? `${d?.message ?? e.message} (${reasons})` : e.message);
+      } else {
+        setLgError("Không thể tạo buổi học ghép.");
+      }
     },
   });
 
@@ -942,6 +951,7 @@ export function AdminAfternoonPage() {
               const matchedTeacher = teachers.find((t) => t.is_active && validIds.has(t.id)) ?? teachers[0];
               setLgTeacherId(matchedTeacher?.id ?? 0);
               setLgTeacherSearch("");
+              setLgError(null);
               setLgClassIds([]);
               setShowGroupModal(true);
             }}
@@ -2489,19 +2499,26 @@ export function AdminAfternoonPage() {
                 <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2">
                   {groupEligibleClasses.map((c) => {
                     const checked = lgClassIds.includes(c.id);
+                    const effPid = lgPeriodId || afternoonPeriods[0]?.id || 0;
+                    const busy = entries.some((e) => e.weekday === lgWeekday && e.period_id === effPid && e.class_id === c.id);
                     return (
-                      <label key={c.id} className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border cursor-pointer ${checked ? "bg-violet-100 border-violet-400 text-violet-900" : "bg-slate-50 border-slate-200"}`}>
+                      <label key={c.id} className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border cursor-pointer ${checked ? "bg-violet-100 border-violet-400 text-violet-900" : busy ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-slate-50 border-slate-200"}`}>
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => setLgClassIds((prev) => (checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]))}
                         />
-                        <span>{c.name}</span>
+                        <span>{c.name}{busy ? " (đã có tiết)" : ""}</span>
                       </label>
                     );
                   })}
                 </div>
               </div>
+              {lgError && (
+                <div className="col-span-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                  {lgError}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button type="button" onClick={() => setShowGroupModal(false)} className="px-3 py-1.5 rounded-lg border text-sm cursor-pointer">
