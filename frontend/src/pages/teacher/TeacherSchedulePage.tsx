@@ -321,15 +321,6 @@ export function TeacherSchedulePage() {
     setMsg({ type: "ok", text: "Đã tải file lịch (.ics). Mở file để thêm vào Google/Apple Calendar!" });
   };
 
-  const handleCopySwapMessage = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setMsg({ type: "ok", text: "Đã sao chép tin nhắn mẫu vào bộ nhớ tạm!" });
-    } catch {
-      setMsg({ type: "err", text: "Trình duyệt chưa cấp quyền sao chép." });
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -770,22 +761,12 @@ export function TeacherSchedulePage() {
                       {swapOptions.move_options.slice(0, 5).map((opt) => {
                         const slotLabel =
                           opt.period_index === 1 ? "Tiết 1,2" : opt.period_index === 2 ? "Tiết 3,4" : `Tiết ${opt.period_index}`;
-                        const msgText = `Chào thầy/cô quản lý TKB, em xin phép dời tiết ${subjectMap[swapTargetEntry.subject_id]?.name ?? ""} lớp ${classMap[swapTargetEntry.class_id]?.name ?? ""} từ ${formatWeekday(swapTargetEntry.weekday)} sang ${formatWeekday(opt.weekday)} (${slotLabel}) tuần ${activeWeek?.week_number ?? ""}.`;
                         return (
                           <div
                             key={`${opt.weekday}-${opt.period_id}`}
-                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200"
+                            className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900"
                           >
-                            <span className="text-xs text-emerald-900">
-                              <b>{formatWeekday(opt.weekday)}</b> · {slotLabel} (Lớp trống, bạn rảnh)
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopySwapMessage(msgText)}
-                              className="px-2 py-1 rounded bg-white border border-emerald-300 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                            >
-                              Copy tin nhắn
-                            </button>
+                            <b>{formatWeekday(opt.weekday)}</b> · {slotLabel} (Lớp trống, bạn rảnh)
                           </div>
                         );
                       })}
@@ -804,23 +785,13 @@ export function TeacherSchedulePage() {
                       {swapOptions.swap_options.slice(0, 6).map((opt) => {
                         const slotLabel =
                           opt.period_index === 1 ? "Tiết 1,2" : opt.period_index === 2 ? "Tiết 3,4" : `Tiết ${opt.period_index}`;
-                        const msgText = `Chào thầy/cô ${opt.other_teacher_name}, em xin phép đổi tiết lớp ${classMap[swapTargetEntry.class_id]?.name ?? ""} tuần ${activeWeek?.week_number ?? ""}: em dạy bù vào ${formatWeekday(opt.weekday)} (${slotLabel}), thầy/cô dạy thay em vào ${formatWeekday(swapTargetEntry.weekday)} nhé!`;
                         return (
                           <div
                             key={opt.other_entry_id}
-                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-blue-50 border border-blue-200"
+                            className="p-2 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-950"
                           >
-                            <div className="text-xs text-blue-950">
-                              Đổi với <b>{opt.other_teacher_name}</b> ({opt.other_subject_name}) ·{" "}
-                              <b>{formatWeekday(opt.weekday)}</b> ({slotLabel})
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopySwapMessage(msgText)}
-                              className="px-2 py-1 rounded bg-white border border-blue-300 text-xs font-medium text-blue-800 hover:bg-blue-100 cursor-pointer shrink-0"
-                            >
-                              Copy tin nhắn
-                            </button>
+                            Đổi với <b>{opt.other_teacher_name}</b> ({opt.other_subject_name}) ·{" "}
+                            <b>{formatWeekday(opt.weekday)}</b> ({slotLabel})
                           </div>
                         );
                       })}

@@ -969,46 +969,6 @@ export function AdminAfternoonPage() {
             Tìm GV dạy thay
           </button>
 
-          {afternoonEntries.length > 0 && (
-            <button
-              type="button"
-              onClick={async () => {
-                const header = activeWeek
-                  ? `📅 TKB CHIỀU TUẦN ${activeWeek.week_number}/${activeWeek.year} (${activeWeek.start_date} → ${activeWeek.end_date})`
-                  : "📅 TKB CHIỀU";
-                const lines: string[] = [header];
-                for (const wd of [2, 3, 4, 5, 6, 7]) {
-                  const dayEntries = afternoonEntries.filter((e) => e.weekday === wd);
-                  if (dayEntries.length === 0) continue;
-                  const dateLabel = activeWeek ? ` (${addDaysIso(activeWeek.start_date, wd - 2)})` : "";
-                  lines.push(`\n*${formatWeekday(wd)}${dateLabel}:*`);
-                  for (const p of afternoonPeriods) {
-                    const pEntries = dayEntries
-                      .filter((e) => e.period_id === p.id)
-                      .sort((a, b) => (classMap[a.class_id]?.name ?? "").localeCompare(classMap[b.class_id]?.name ?? "", "vi"));
-                    if (pEntries.length === 0) continue;
-                    const pLabel = p.index_in_session === 1 ? "Tiết 1,2" : p.index_in_session === 2 ? "Tiết 3,4" : `Tiết ${p.index_in_session}`;
-                    const items = pEntries.map(
-                      (e) => `${classMap[e.class_id]?.name ?? ""}: ${subjectMap[e.subject_id]?.name ?? ""} (${teacherMap[e.teacher_id]?.full_name ?? ""})`,
-                    );
-                    lines.push(`- ${pLabel}: ${items.join(" | ")}`);
-                  }
-                }
-                try {
-                  await navigator.clipboard.writeText(lines.join("\n"));
-                  setBanner({ type: "ok", text: "Đã sao chép thông báo TKB Chiều dạng văn bản (dán thẳng vào Zalo)!" });
-                } catch {
-                  setBanner({ type: "err", text: "Trình duyệt chưa cấp quyền sao chép." });
-                }
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 text-sm font-medium cursor-pointer"
-              title="Sao chép toàn bộ TKB Chiều tuần này thành văn bản gọn để gửi nhóm Zalo"
-            >
-              <Copy className="w-4 h-4" />
-              Copy Zalo
-            </button>
-          )}
-
           {blockedSlots.length > 0 && (
             <button
               type="button"
