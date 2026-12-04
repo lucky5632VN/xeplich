@@ -1697,6 +1697,19 @@ export function AdminAfternoonPage() {
       </div>
 
       {/* Danh sách yêu cầu buổi chiều & thêm nhanh */}
+      {(() => {
+        const nonMakeupPeriodsByPair = new Map<string, number>();
+        for (const r of requests) {
+          if (r.kind === "makeup") continue;
+          const k = `${r.class_id}-${r.subject_id}`;
+          nonMakeupPeriodsByPair.set(k, (nonMakeupPeriodsByPair.get(k) ?? 0) + r.periods);
+        }
+        const tt29ExceededPairs = Array.from(nonMakeupPeriodsByPair.values()).filter((v) => v > 2).length;
+        const activeReqClsId = reqClassId || sortedClasses[0]?.id || 0;
+        const activeReqSubjId = reqSubjectId || subjects[0]?.id || 0;
+        const existingNonMakeup = nonMakeupPeriodsByPair.get(`${activeReqClsId}-${activeReqSubjId}`) ?? 0;
+        const willExceedTt29 = reqKind !== "makeup" && existingNonMakeup >= 2;
+        return (
       <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1805,6 +1818,22 @@ export function AdminAfternoonPage() {
           </div>
         </div>
 
+        {(willExceedTt29 || tt29ExceededPairs > 0) && (
+          <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <b>Quy định Thông tư 29/2024/TT-BGDĐT:</b> Dạy thêm, phụ đạo, BD HSG, ôn thi TN tối đa <b>2 tiết/môn/tuần</b> (không giới hạn với <b>Lịch bù</b>).
+              {willExceedTt29 && (
+                <> Lớp <b>{classMap[activeReqClsId]?.name}</b> – môn <b>{subjectMap[activeReqSubjId]?.name}</b> hiện đã có <b>{existingNonMakeup} tiết</b>.</>
+              )}
+            </span>
+            {tt29ExceededPairs > 0 && (
+              <span className="font-semibold text-amber-800">
+                Đang có {tt29ExceededPairs} cặp lớp–môn vượt 2 tiết/tuần
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-lg">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-600 sticky top-0">
@@ -1843,7 +1872,17 @@ export function AdminAfternoonPage() {
                           {kindMeta.label}
                         </span>
                       </td>
-                      <td className="px-3 py-1.5 text-center">{r.periods}</td>
+                      <td className="px-3 py-1.5 text-center">
+                        <span>{r.periods}</span>
+                        {r.kind !== "makeup" && (nonMakeupPeriodsByPair.get(`${r.class_id}-${r.subject_id}`) ?? 0) > 2 && (
+                          <span
+                            className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold"
+                            title="Vượt mức tối đa 2 tiết/môn/tuần theo Thông tư 29/2024/TT-BGDĐT"
+                          >
+                            Vượt 2t (TT29)
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-1.5 text-slate-500">{r.note ?? ""}</td>
                       <td className="px-3 py-1.5 text-right">
                         <button
@@ -1861,6 +1900,8 @@ export function AdminAfternoonPage() {
           </table>
         </div>
       </div>
+        );
+      })()}
 
       {/* Modal thao tác ô buổi chiều */}
       {editingCell && (
