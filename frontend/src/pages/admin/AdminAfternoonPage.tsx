@@ -60,6 +60,7 @@ export function AdminAfternoonPage() {
   const [lgTeacherId, setLgTeacherId] = useState<number>(0);
   const [lgKind, setLgKind] = useState<"normal" | "makeup" | "hsg" | "support" | "exam_prep">("support");
   const [lgClassIds, setLgClassIds] = useState<number[]>([]);
+  const [lgTeacherSearch, setLgTeacherSearch] = useState<string>("");
 
   // Modal chỉnh ô trực tiếp trên lưới chiều
   const [editingCell, setEditingCell] = useState<{
@@ -101,6 +102,7 @@ export function AdminAfternoonPage() {
   const [subWeekday, setSubWeekday] = useState<number>(2);
   const [subPeriodId, setSubPeriodId] = useState<number>(0);
   const [subSubjectId, setSubSubjectId] = useState<number>(0);
+  const [subTeacherSearch, setSubTeacherSearch] = useState<string>("");
 
   // Form thêm yêu cầu buổi chiều
   const [reqClassId, setReqClassId] = useState<number>(0);
@@ -733,6 +735,27 @@ export function AdminAfternoonPage() {
     }
   };
 
+  const teachersForGroupSubject = useMemo(() => {
+    const validIds = new Set<number>();
+    for (const ts of teacherSubjects) {
+      if (ts.subject_id === lgSubjectId) validIds.add(ts.teacher_id);
+    }
+    const base = validIds.size > 0
+      ? teachers.filter((t) => t.is_active && validIds.has(t.id))
+      : teachers.filter((t) => t.is_active);
+    const q = lgTeacherSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((t) => t.full_name.toLowerCase().includes(q) || t.code.toLowerCase().includes(q));
+  }, [teacherSubjects, teachers, lgSubjectId, lgTeacherSearch]);
+
+  const groupEligibleClasses = useMemo(() => {
+    const active = classes.filter((c) => c.is_active);
+    if (lgKind === "exam_prep") {
+      return active.filter((c) => String(c.grade) === "12" || c.name.trim().startsWith("12"));
+    }
+    return active;
+  }, [classes, lgKind]);
+
   // Thống kê số tiết chiều theo GV và Lớp để theo dõi nhanh
   const afternoonPeriodIdsSet = useMemo(() => new Set(afternoonPeriods.map((p) => p.id)), [afternoonPeriods]);
   const afternoonEntries = useMemo(
@@ -911,10 +934,14 @@ export function AdminAfternoonPage() {
           <button
             type="button"
             onClick={() => {
+              const firstSubId = subjects[0]?.id ?? 0;
               setLgWeekday(weekdays[0] ?? 2);
               setLgPeriodId(afternoonPeriods[0]?.id ?? 0);
-              setLgSubjectId(subjects[0]?.id ?? 0);
-              setLgTeacherId(teachers[0]?.id ?? 0);
+              setLgSubjectId(firstSubId);
+              const validIds = new Set(teacherSubjects.filter((ts) => ts.subject_id === firstSubId).map((ts) => ts.teacher_id));
+              const matchedTeacher = teachers.find((t) => t.is_active && validIds.has(t.id)) ?? teachers[0];
+              setLgTeacherId(matchedTeacher?.id ?? 0);
+              setLgTeacherSearch("");
               setLgClassIds([]);
               setShowGroupModal(true);
             }}
@@ -2397,23 +2424,57 @@ export function AdminAfternoonPage() {
               </div>
               <div>
                 <label className="block text-xs text-slate-600 mb-1">Môn học</label>
-                <select value={lgSubjectId} onChange={(e) => setLgSubjectId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                <select
+                  value={lgSubjectId}
+                  onChange={(e) => {
+                    const nextSubId = Number(e.target.value);
+                    setLgSubjectId(nextSubId);
+                    const validIds = new Set(teacherSubjects.filter((ts) => ts.subject_id === nextSubId).map((ts) => ts.teacher_id));
+                    const matched = teachers.find((t) => t.is_active && validIds.has(t.id));
+                    if (matched) setLgTeacherId(matched.id);
+                  }}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
                   {subjects.map((s) => (
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-xs text-slate-600 mb-1">Giáo viên</label>
+                <label className="block text-xs text-slate-600 mb-1">Giáo viên (theo môn)</label>
+                <input
+                  type="text"
+                  value={lgTeacherSearch}
+                  onChange={(e) => setLgTeacherSearch(e.target.value)}
+                  placeholder="Tìm tên hoặc mã GV..."
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1 text-xs mb-1.5"
+                />
                 <select value={lgTeacherId} onChange={(e) => setLgTeacherId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
-                  {teachers.filter((t) => t.is_active).map((t) => (
-                    <option key={t.id} value={t.id}>{t.full_name} ({t.code})</option>
-                  ))}
+                  {teachersForGroupSubject.length === 0 ? (
+                    <option value={0}>Không có GV khớp từ khoá</option>
+                  ) : (
+                    teachersForGroupSubject.map((t) => (
+                      <option key={t.id} value={t.id}>{t.full_name} ({t.code})</option>
+                    ))
+                  )}
                 </select>
               </div>
               <div className="col-span-2">
                 <label className="block text-xs text-slate-600 mb-1">Loại buổi ghép</label>
-                <select value={lgKind} onChange={(e) => setLgKind(e.target.value as "normal" | "makeup" | "hsg" | "support" | "exam_prep")} className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5">
+                <select
+                  value={lgKind}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as "normal" | "makeup" | "hsg" | "support" | "exam_prep";
+                    setLgKind(nextKind);
+                    if (nextKind === "exam_prep") {
+                      const grade12Ids = new Set(
+                        classes.filter((c) => c.is_active && (String(c.grade) === "12" || c.name.trim().startsWith("12"))).map((c) => c.id),
+                      );
+                      setLgClassIds((prev) => prev.filter((id) => grade12Ids.has(id)));
+                    }
+                  }}
+                  className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5"
+                >
                   <option value="support">Phụ đạo / Chuyên đề</option>
                   <option value="exam_prep">Ôn thi TN</option>
                   <option value="hsg">Bồi dưỡng HSG</option>
@@ -2422,9 +2483,11 @@ export function AdminAfternoonPage() {
                 </select>
               </div>
               <div className="col-span-2">
-                <label className="block text-xs text-slate-600 mb-1">Chọn các lớp học chung ({lgClassIds.length} lớp)</label>
+                <label className="block text-xs text-slate-600 mb-1">
+                  Chọn các lớp học chung ({lgClassIds.length} lớp){lgKind === "exam_prep" ? " · Chỉ hiện Khối 12" : ""}
+                </label>
                 <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2">
-                  {classes.filter((c) => c.is_active).map((c) => {
+                  {groupEligibleClasses.map((c) => {
                     const checked = lgClassIds.includes(c.id);
                     return (
                       <label key={c.id} className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border cursor-pointer ${checked ? "bg-violet-100 border-violet-400 text-violet-900" : "bg-slate-50 border-slate-200"}`}>
@@ -2476,7 +2539,7 @@ export function AdminAfternoonPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-sm">
               <select
                 value={subWeekday}
                 onChange={(e) => setSubWeekday(Number(e.target.value))}
@@ -2513,15 +2576,31 @@ export function AdminAfternoonPage() {
                   </option>
                 ))}
               </select>
+
+              <input
+                type="text"
+                value={subTeacherSearch}
+                onChange={(e) => setSubTeacherSearch(e.target.value)}
+                placeholder="Tìm tên/mã GV..."
+                className="border border-slate-300 rounded-lg px-2.5 py-1.5"
+              />
             </div>
 
             <div className="flex-1 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
               {loadingAvailableTeachers ? (
                 <div className="p-6 text-center text-sm text-slate-500">Đang kiểm tra lịch giáo viên...</div>
-              ) : availableTeachers.length === 0 ? (
+              ) : availableTeachers.filter((t) => {
+                const q = subTeacherSearch.trim().toLowerCase();
+                return !q || t.full_name.toLowerCase().includes(q) || t.code.toLowerCase().includes(q);
+              }).length === 0 ? (
                 <div className="p-6 text-center text-sm text-slate-500">Không có giáo viên nào rảnh ở khung giờ này.</div>
               ) : (
-                availableTeachers.map((t) => (
+                availableTeachers
+                  .filter((t) => {
+                    const q = subTeacherSearch.trim().toLowerCase();
+                    return !q || t.full_name.toLowerCase().includes(q) || t.code.toLowerCase().includes(q);
+                  })
+                  .map((t) => (
                   <div key={t.teacher_id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm hover:bg-slate-50">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-slate-900">{t.full_name}</span>
