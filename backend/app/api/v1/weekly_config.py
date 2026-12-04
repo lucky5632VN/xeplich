@@ -1,3 +1,4 @@
+import random
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -7,7 +8,7 @@ from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
 from app.models.user import User
 from app.models.academic import Assignment, SchoolClass, Subject
-from app.models.schedule_config import Period, ScheduleSession, SchoolSessionWeekday
+from app.models.schedule_config import Period, ScheduleSession, SchoolSessionWeekday, SchoolWeek, SystemSetting
 from app.models.teacher import Teacher
 from app.models.timetable import (
     ClassBlockedSlot,
@@ -925,5 +926,217 @@ def sync_remaining_afternoon_requests(
 
     db.commit()
     return {"updated_pairs": len(payload.items), "created_requests": created}
+
+
+class AfternoonQuotaItem(BaseModel):
+    class_id: int
+    subject_id: int
+    total_periods: int = Field(..., ge=0)
+    kind: str = Field(default="extra", pattern="^(normal|makeup|extra|review)$")
+
+
+class AfternoonQuotasPayload(BaseModel):
+    quotas: list[AfternoonQuotaItem] = Field(default_factory=list)
+    grade_modes: dict[str, str] = Field(default_factory=lambda: {"12": "full", "11": "4-5", "10": "4-5"})
+    class_modes: dict[str, str] = Field(default_factory=dict)
+
+
+def _load_afternoon_quotas_config(db: Session) -> dict:
+    quotas_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "afternoon_subject_quotas"))
+    modes_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "afternoon_weekly_schedule_mode"))
+    quotas = quotas_row.value if quotas_row and isinstance(quotas_row.value, list) else []
+    modes = modes_row.value if modes_row and isinstance(modes_row.value, dict) else {}
+    return {
+        "quotas": quotas,
+        "grade_modes": modes.get("grade_modes") or {"12": "full", "11": "4-5", "10": "4-5"},
+        "class_modes": modes.get("class_modes") or {},
+    }
+
+
+def _afternoon_period_map(db: Session) -> dict[int, int]:
+    afternoon_sess_ids = {
+        s.id
+        for s in db.scalars(select(ScheduleSession)).all()
+        if s.order_index == 2 or "chiều" in s.name.lower()
+    }
+    return {
+        p.id: p.block_size
+        for p in db.scalars(select(Period)).all()
+        if p.session_id in afternoon_sess_ids
+    }
+
+
+@router.get("/afternoon-quotas")
+def get_afternoon_quotas(
+    before_week_id: int | None = Query(default=None),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Lấy quỹ tiết chung buổi chiều, cấu hình Full tuần / 4-5 buổi và số tiết đã dạy trước đó."""
+    cfg = _load_afternoon_quotas_config(db)
+    p_map = _afternoon_period_map(db)
+
+    cutoff: tuple[int, int] | None = None
+    if before_week_id is not None:
+        w = db.get(SchoolWeek, before_week_id)
+        if w is not None:
+            cutoff = (w.year, w.week_number)
+
+    weeks_by_id = {w.id: (w.year, w.week_number) for w in db.scalars(select(SchoolWeek)).all()}
+    taught_by_pair: dict[str, int] = {}
+    for e in db.scalars(select(TimetableEntry)).all():
+        if e.period_id not in p_map:
+            continue
+        if cutoff is not None and weeks_by_id.get(e.school_week_id, (9999, 999)) >= cutoff:
+            continue
+        k = f"{e.class_id}-{e.subject_id}"
+        taught_by_pair[k] = taught_by_pair.get(k, 0) + p_map[e.period_id]
+
+    return {**cfg, "taught_by_pair": taught_by_pair}
+
+
+@router.put("/afternoon-quotas")
+def save_afternoon_quotas(
+    payload: AfternoonQuotasPayload,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Lưu quỹ tiết chung buổi chiều và cấu hình Full tuần / 4-5 buổi theo khối hoặc lớp."""
+    clean_quotas = [q.model_dump() for q in payload.quotas if q.total_periods > 0]
+    modes_val = {"grade_modes": payload.grade_modes, "class_modes": payload.class_modes}
+
+    row_q = db.scalar(select(SystemSetting).where(SystemSetting.key == "afternoon_subject_quotas"))
+    if row_q is None:
+        db.add(SystemSetting(key="afternoon_subject_quotas", value=clean_quotas))
+    else:
+        row_q.value = clean_quotas
+
+    row_m = db.scalar(select(SystemSetting).where(SystemSetting.key == "afternoon_weekly_schedule_mode"))
+    if row_m is None:
+        db.add(SystemSetting(key="afternoon_weekly_schedule_mode", value=modes_val))
+    else:
+        row_m.value = modes_val
+
+    db.commit()
+    return {"saved_quotas": len(clean_quotas), **modes_val}
+
+
+@router.post("/school-weeks/{week_id}/afternoon-requests/generate-from-quotas")
+def generate_week_requests_from_quotas(
+    week_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Tự động chọn môn học chiều cho tuần từ quỹ tiết chung: không lặp môn trong tuần, theo cấu hình Full tuần hoặc 4-5 buổi."""
+    ensure_week_exists(db, week_id)
+    current_week = db.get(SchoolWeek, week_id)
+    assert current_week is not None
+
+    cfg = _load_afternoon_quotas_config(db)
+    quotas: list[dict] = cfg["quotas"]
+    grade_modes: dict[str, str] = cfg["grade_modes"]
+    class_modes: dict[str, str] = cfg["class_modes"]
+
+    afternoon_sess = next(
+        (s for s in db.scalars(select(ScheduleSession)).all() if s.order_index == 2 or "chiều" in s.name.lower()),
+        None,
+    )
+    active_weekdays = [2, 3, 4, 5, 6]
+    if afternoon_sess is not None:
+        wds = list(
+            db.scalars(
+                select(SchoolSessionWeekday.weekday).where(
+                    SchoolSessionWeekday.session_id == afternoon_sess.id,
+                    SchoolSessionWeekday.is_active.is_(True),
+                )
+            ).all()
+        )
+        if wds:
+            active_weekdays = sorted(wds)
+
+    p_map = _afternoon_period_map(db)
+    all_weeks = sorted(db.scalars(select(SchoolWeek)).all(), key=lambda w: (w.year, w.week_number))
+    prev_weeks = [w for w in all_weeks if (w.year, w.week_number) < (current_week.year, current_week.week_number)]
+    prev_week_id = prev_weeks[-1].id if prev_weeks else None
+    prev_week_ids = {w.id for w in prev_weeks}
+
+    taught_before: dict[tuple[int, int], int] = {}
+    prev_subjects_by_class: dict[int, set[int]] = {}
+    for e in db.scalars(select(TimetableEntry)).all():
+        if e.period_id not in p_map or e.school_week_id not in prev_week_ids:
+            continue
+        k = (e.class_id, e.subject_id)
+        taught_before[k] = taught_before.get(k, 0) + p_map[e.period_id]
+        if prev_week_id is not None and e.school_week_id == prev_week_id:
+            prev_subjects_by_class.setdefault(e.class_id, set()).add(e.subject_id)
+
+    # Xoá các yêu cầu không phải Học bù của tuần hiện tại để tạo mới sạch sẽ
+    old_reqs = db.scalars(
+        select(AfternoonRequest).where(
+            AfternoonRequest.school_week_id == week_id,
+            AfternoonRequest.kind != "makeup",
+        )
+    ).all()
+    for r in old_reqs:
+        db.delete(r)
+    db.flush()
+
+    quotas_by_class: dict[int, list[dict]] = {}
+    for q in quotas:
+        cid = int(q["class_id"])
+        sid = int(q["subject_id"])
+        total_p = int(q.get("total_periods", 0))
+        rem = total_p - taught_before.get((cid, sid), 0)
+        if rem >= 2:
+            quotas_by_class.setdefault(cid, []).append({"subject_id": sid, "kind": q.get("kind", "extra"), "rem": rem})
+
+    classes = {c.id: c for c in db.scalars(select(SchoolClass).where(SchoolClass.is_active.is_(True))).all()}
+    created = 0
+    classes_processed = 0
+
+    for cid, candidates in quotas_by_class.items():
+        cls = classes.get(cid)
+        if cls is None:
+            continue
+        grade_str = str(cls.grade or cls.name[:2])
+        mode = class_modes.get(str(cid)) or grade_modes.get(grade_str) or "4-5"
+        if mode == "full":
+            target_sessions = len(active_weekdays)
+        else:
+            target_sessions = random.choice([4, 5])
+
+        prev_subjs = prev_subjects_by_class.get(cid, set())
+        fresh = [c for c in candidates if c["subject_id"] not in prev_subjs]
+        repeated = [c for c in candidates if c["subject_id"] in prev_subjs]
+        random.shuffle(fresh)
+        random.shuffle(repeated)
+
+        chosen: list[dict] = []
+        seen_subjs: set[int] = set()
+        for item in fresh + repeated:
+            if item["subject_id"] in seen_subjs:
+                continue
+            seen_subjs.add(item["subject_id"])
+            chosen.append(item)
+            if len(chosen) >= target_sessions:
+                break
+
+        for item in chosen:
+            db.add(
+                AfternoonRequest(
+                    school_week_id=week_id,
+                    class_id=cid,
+                    subject_id=item["subject_id"],
+                    periods=2,
+                    block_size=2,
+                    kind=item["kind"],
+                    note=None,
+                )
+            )
+            created += 1
+        classes_processed += 1
+
+    db.commit()
+    return {"classes_processed": classes_processed, "created_requests": created}
 
 

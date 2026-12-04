@@ -175,3 +175,42 @@ def test_teacher_swap_options_and_available_teachers(tmp_path: Path):
             headers=admin_headers,
         )
         assert r_support_empty.status_code == 422
+
+        # 6. Lưu quỹ tiết chung + cấu hình Full tuần / 4-5 buổi và chia tuần không lặp môn
+        s3 = Subject(code="LY", name="Vật lý")
+        s4 = Subject(code="HOA", name="Hóa học")
+        s5 = Subject(code="ANH", name="Tiếng Anh")
+        s6 = Subject(code="SINH", name="Sinh học")
+        with TestingSession() as db2:
+            db2.add_all([s3, s4, s5, s6])
+            w2 = SchoolWeek(week_number=2, year=2026, start_date=date(2026, 9, 14), end_date=date(2026, 9, 20))
+            db2.add(w2)
+            db2.commit()
+            extra_sids = [s1.id, s2.id, s3.id, s4.id, s5.id, s6.id]
+            w2_id = w2.id
+            cls_id = cls.id
+
+        quotas_payload = {
+            "quotas": [
+                {"class_id": cls_id, "subject_id": sid, "total_periods": 6, "kind": "extra"}
+                for sid in extra_sids
+            ],
+            "grade_modes": {"10": "4-5", "11": "4-5", "12": "full"},
+            "class_modes": {},
+        }
+        r_put_q = client.put("/api/v1/afternoon-quotas", json=quotas_payload, headers=admin_headers)
+        assert r_put_q.status_code == 200, r_put_q.text
+
+        r_gen = client.post(
+            f"/api/v1/school-weeks/{w2_id}/afternoon-requests/generate-from-quotas",
+            headers=admin_headers,
+        )
+        assert r_gen.status_code == 200, r_gen.text
+        gen_data = r_gen.json()
+        assert gen_data["classes_processed"] == 1
+        assert gen_data["created_requests"] in (2, 4, 5)  # active_weekdays has 2 in test fixture or 4-5 capped by distinct subjects
+
+        r_reqs = client.get(f"/api/v1/school-weeks/{w2_id}/afternoon-requests", headers=admin_headers)
+        assert r_reqs.status_code == 200
+        req_subjs = [x["subject_id"] for x in r_reqs.json()]
+        assert len(req_subjs) == len(set(req_subjs))  # Không bao giờ lặp lại môn trong cùng 1 tuần

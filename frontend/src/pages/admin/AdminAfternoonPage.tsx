@@ -149,14 +149,20 @@ export function AdminAfternoonPage() {
   const [fwIncludeP34, setFwIncludeP34] = useState<boolean>(false);
   const [fwSubjectIds, setFwSubjectIds] = useState<number[]>([]);
 
-  // Modal nhập số tiết còn lại theo Lớp / theo Giáo viên
+  // Modal nhập quỹ tiết chung & cấu hình Full tuần / 4-5 buổi
   const [showRemainingModal, setShowRemainingModal] = useState(false);
-  const [remTab, setRemTab] = useState<"byClass" | "byTeacher">("byClass");
+  const [remTab, setRemTab] = useState<"byClass" | "byTeacher" | "modes">("byClass");
   const [remClassId, setRemClassId] = useState<number>(0);
   const [remTeacherId, setRemTeacherId] = useState<number>(0);
   const [remDraft, setRemDraft] = useState<
     Record<string, { periods: number; kind: "normal" | "makeup" | "extra" | "review" }>
   >({});
+  const [gradeModesDraft, setGradeModesDraft] = useState<Record<string, string>>({
+    "12": "full",
+    "11": "4-5",
+    "10": "4-5",
+  });
+  const [classModesDraft, setClassModesDraft] = useState<Record<string, string>>({});
 
   const { data: weeks = [] } = useQuery({ queryKey: ["weeks"], queryFn: () => apiFetch<SchoolWeek[]>("/school-weeks") });
   const { data: classes = [] } = useQuery({ queryKey: ["classes"], queryFn: () => apiFetch<SchoolClass[]>("/classes") });
@@ -202,6 +208,18 @@ export function AdminAfternoonPage() {
     queryKey: ["lesson-groups", weekId],
     queryFn: () => apiFetch<LessonGroup[]>(`/lesson-groups?school_week_id=${weekId}`),
     enabled: weekId > 0,
+  });
+
+  const { data: quotasData } = useQuery({
+    queryKey: ["afternoon-quotas", weekId],
+    queryFn: () =>
+      apiFetch<{
+        quotas: Array<{ class_id: number; subject_id: number; total_periods: number; kind: string }>;
+        grade_modes: Record<string, string>;
+        class_modes: Record<string, string>;
+        taught_by_pair: Record<string, number>;
+      }>(`/afternoon-quotas${weekId > 0 ? `?before_week_id=${weekId}` : ""}`),
+    enabled: showRemainingModal,
   });
 
   const { data: weekRules = [] } = useQuery({
@@ -484,22 +502,75 @@ export function AdminAfternoonPage() {
     setShowFullWeekModal(true);
   };
 
-  const openRemainingModal = (initialTab: "byClass" | "byTeacher" = "byClass") => {
+  const openRemainingModal = (initialTab: "byClass" | "byTeacher" | "modes" = "byClass") => {
     const draft: Record<string, { periods: number; kind: "normal" | "makeup" | "extra" | "review" }> = {};
-    for (const r of requests) {
-      const k = `${r.class_id}-${r.subject_id}`;
-      const prev = draft[k];
-      draft[k] = {
-        periods: (prev?.periods ?? 0) + r.periods,
-        kind: (r.kind as "normal" | "makeup" | "extra" | "review") || prev?.kind || "extra",
-      };
+    if (quotasData?.quotas && quotasData.quotas.length > 0) {
+      for (const q of quotasData.quotas) {
+        draft[`${q.class_id}-${q.subject_id}`] = {
+          periods: q.total_periods,
+          kind: (q.kind as "normal" | "makeup" | "extra" | "review") || "extra",
+        };
+      }
+    } else {
+      for (const r of requests) {
+        const k = `${r.class_id}-${r.subject_id}`;
+        const prev = draft[k];
+        draft[k] = {
+          periods: (prev?.periods ?? 0) + r.periods,
+          kind: (r.kind as "normal" | "makeup" | "extra" | "review") || prev?.kind || "extra",
+        };
+      }
     }
+    if (quotasData?.grade_modes) setGradeModesDraft(quotasData.grade_modes);
+    if (quotasData?.class_modes) setClassModesDraft(quotasData.class_modes);
     setRemDraft(draft);
     if (!remClassId && sortedClasses[0]) setRemClassId(sortedClasses[0].id);
     if (!remTeacherId && teachers[0]) setRemTeacherId(teachers[0].id);
     setRemTab(initialTab);
     setShowRemainingModal(true);
   };
+
+  const saveQuotasMut = useMutation({
+    mutationFn: async (vars: { andGenerate: boolean }) => {
+      const quotas = Object.entries(remDraft)
+        .filter(([, v]) => v.periods > 0)
+        .map(([k, v]) => {
+          const [cid, sid] = k.split("-").map(Number);
+          return { class_id: cid, subject_id: sid, total_periods: v.periods, kind: v.kind };
+        });
+      await apiFetch("/afternoon-quotas", {
+        method: "PUT",
+        body: JSON.stringify({
+          quotas,
+          grade_modes: gradeModesDraft,
+          class_modes: classModesDraft,
+        }),
+      });
+      if (vars.andGenerate && weekId > 0) {
+        return apiFetch<{ classes_processed: number; created_requests: number }>(
+          `/school-weeks/${weekId}/afternoon-requests/generate-from-quotas`,
+          { method: "POST" },
+        );
+      }
+      return null;
+    },
+    onSuccess: (genRes, vars) => {
+      void qc.invalidateQueries({ queryKey: ["afternoon-quotas", weekId] });
+      if (vars.andGenerate) {
+        void qc.invalidateQueries({ queryKey: ["afternoon-requests", weekId] });
+        setShowRemainingModal(false);
+        setBanner({
+          type: "ok",
+          text: `Đã lưu quỹ tiết chung & tự chia ${genRes?.created_requests ?? 0} buổi (không lặp môn) cho ${genRes?.classes_processed ?? 0} lớp. Bấm "Xếp tự động buổi chiều" để lên lịch!`,
+        });
+      } else {
+        setBanner({ type: "ok", text: "Đã lưu quỹ tiết chung và cấu hình Full tuần / 4-5 buổi." });
+      }
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không lưu được quỹ tiết chung." });
+    },
+  });
 
   const syncRemainingMut = useMutation({
     mutationFn: async (items: Array<{ class_id: number; subject_id: number; remaining_periods: number; kind: string }>) => {
@@ -2421,6 +2492,15 @@ export function AdminAfternoonPage() {
                 >
                   Theo Giáo viên
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setRemTab("modes")}
+                  className={`px-3 py-1.5 font-semibold cursor-pointer border-l border-slate-300 ${
+                    remTab === "modes" ? "bg-indigo-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  Full tuần / 4-5 buổi
+                </button>
               </div>
 
               {remTab === "byClass" ? (
@@ -2435,7 +2515,7 @@ export function AdminAfternoonPage() {
                     </option>
                   ))}
                 </select>
-              ) : (
+              ) : remTab === "byTeacher" ? (
                 <select
                   value={remTeacherId || teachers[0]?.id || 0}
                   onChange={(e) => setRemTeacherId(Number(e.target.value))}
@@ -2449,10 +2529,62 @@ export function AdminAfternoonPage() {
                       </option>
                     ))}
                 </select>
-              )}
+              ) : null}
             </div>
 
-            {(() => {
+            {remTab === "modes" ? (
+              <div className="flex-1 overflow-y-auto space-y-4 text-xs">
+                <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 space-y-2">
+                  <div className="font-semibold text-sm">1. Cấu hình mặc định theo Khối</div>
+                  <p className="text-indigo-800">
+                    Khi bấm <b>Tự chia lịch tuần</b>, mỗi môn chỉ xếp tối đa <b>1 buổi (2 tiết) / tuần</b> (không lặp lại môn) và ưu tiên môn chưa học ở tuần trước.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                    {["12", "11", "10"].map((g) => (
+                      <div key={g} className="bg-white border border-indigo-200 rounded-lg p-2.5 flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800">Khối {g}</span>
+                        <select
+                          value={gradeModesDraft[g] ?? "4-5"}
+                          onChange={(e) => setGradeModesDraft((prev) => ({ ...prev, [g]: e.target.value }))}
+                          className="border border-slate-300 rounded px-2 py-1 text-xs font-medium"
+                        >
+                          <option value="full">Full tuần (5-6 buổi)</option>
+                          <option value="4-5">Random 4-5 buổi</option>
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded-lg p-3 space-y-2">
+                  <div className="font-semibold text-sm text-slate-800">2. Ghi đè riêng từng Lớp (tuỳ chọn)</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-56 overflow-y-auto">
+                    {sortedClasses.map((c) => (
+                      <div key={c.id} className="flex items-center justify-between gap-1.5 border border-slate-200 rounded px-2 py-1">
+                        <span className="font-semibold text-slate-800">{c.name}</span>
+                        <select
+                          value={classModesDraft[String(c.id)] ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setClassModesDraft((prev) => {
+                              const next = { ...prev };
+                              if (!val) delete next[String(c.id)];
+                              else next[String(c.id)] = val;
+                              return next;
+                            });
+                          }}
+                          className="border border-slate-300 rounded px-1.5 py-0.5 text-[11px]"
+                        >
+                          <option value="">Theo Khối</option>
+                          <option value="full">Full tuần</option>
+                          <option value="4-5">4-5 buổi</option>
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (() => {
               const activeClsId = remClassId || sortedClasses[0]?.id || 0;
               const activeTchId = remTeacherId || teachers[0]?.id || 0;
               const rows =
@@ -2628,11 +2760,47 @@ export function AdminAfternoonPage() {
                       >
                         {syncRemainingMut.isPending ? "Đang lưu..." : "Lưu số tiết tuần này"}
                       </button>
+                      <button
+                        type="button"
+                        disabled={saveQuotasMut.isPending}
+                        onClick={() => saveQuotasMut.mutate({ andGenerate: true })}
+                        className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+                        title="Lưu quỹ tiết chung & tự chọn 4-5 buổi (hoặc Full tuần) không lặp lại môn cho tuần này"
+                      >
+                        {saveQuotasMut.isPending ? "Đang chia..." : "Lưu quỹ & Tự chia tuần"}
+                      </button>
                     </div>
                   </div>
                 </>
               );
             })()}
+            {remTab === "modes" && (
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowRemainingModal(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm text-slate-700 cursor-pointer"
+                >
+                  Huỷ
+                </button>
+                <button
+                  type="button"
+                  disabled={saveQuotasMut.isPending}
+                  onClick={() => saveQuotasMut.mutate({ andGenerate: false })}
+                  className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+                >
+                  Lưu cấu hình
+                </button>
+                <button
+                  type="button"
+                  disabled={saveQuotasMut.isPending}
+                  onClick={() => saveQuotasMut.mutate({ andGenerate: true })}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+                >
+                  {saveQuotasMut.isPending ? "Đang chia..." : "Lưu & Tự chia lịch tuần này"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
