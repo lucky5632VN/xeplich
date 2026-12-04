@@ -568,6 +568,18 @@ export function AdminAfternoonPage() {
     },
   });
 
+  const deleteGroupMut = useMutation({
+    mutationFn: (groupId: number) => apiFetch(`/lesson-groups/${groupId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["timetable", weekId] });
+      qc.invalidateQueries({ queryKey: ["lesson-groups", weekId] });
+      setBanner({ type: "ok", text: "Đã xoá buổi học ghép." });
+    },
+    onError: (e: unknown) => {
+      setBanner({ type: "err", text: e instanceof ApiError ? e.message : "Không thể xoá buổi học ghép." });
+    },
+  });
+
   const syncWeekFirebaseMut = useMutation({
     mutationFn: () =>
       apiFetch<{ project_id: string; entries_count: number }>(`/firebase/sync-week/${weekId}`, {
@@ -1504,34 +1516,59 @@ export function AdminAfternoonPage() {
               );
               })}
 
-              {/* Hàng nhóm gộp (LessonGroups) giống Sinh(A1,2,3), Anh(tất cả 12)... */}
-              {lessonGroups.map((lg) => {
-                const subj = subjectMap[lg.subject_id];
-                const tch = teacherMap[lg.teacher_id];
-                const clsNames = lg.class_ids.map((cid) => classMap[cid]?.name).filter(Boolean).join(", ");
-                return (
-                  <tr key={`lg-${lg.id}`} className="bg-indigo-50/40">
-                    <td className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900">
-                      Nhóm {subj?.name} ({clsNames})
+              {/* Mục riêng: Lớp ghép / Nhóm (HSG, Ôn thi TN, Chuyên đề) giống Excel */}
+              {lessonGroups.length > 0 && (
+                <>
+                  <tr className="bg-indigo-100/90">
+                    <td
+                      colSpan={1 + weekdays.length * afternoonPeriods.length}
+                      className="px-3 py-2 font-bold text-xs uppercase tracking-wide text-indigo-950 border border-slate-300"
+                    >
+                      Lớp ghép / Nhóm (Ôn thi TN, HSG, Chuyên đề) — {lessonGroups.length} nhóm
                     </td>
-                    {weekdays.map((wd) =>
-                      afternoonPeriods.map((p) => {
-                        const match = lg.weekday === wd && lg.period_id === p.id;
-                        return (
-                          <td
-                            key={`lg-${lg.id}-${wd}-${p.id}`}
-                            className={`border border-slate-300 px-1.5 py-1 text-center ${
-                              match ? "bg-indigo-100 text-indigo-900 font-semibold" : "text-slate-300"
-                            }`}
-                          >
-                            {match ? `${subj?.name ?? ""} - ${tch?.code ?? ""}` : ""}
-                          </td>
-                        );
-                      }),
-                    )}
                   </tr>
-                );
-              })}
+                  {lessonGroups.map((lg) => {
+                    const subj = subjectMap[lg.subject_id];
+                    const tch = teacherMap[lg.teacher_id];
+                    const clsNames = lg.class_ids.map((cid) => classMap[cid]?.name).filter(Boolean).join(", ");
+                    return (
+                      <tr key={`lg-${lg.id}`} className="bg-indigo-50/40">
+                        <td className="sticky left-0 z-10 bg-indigo-50 border border-slate-300 px-3 py-1.5 font-semibold text-indigo-900">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>
+                              {subj?.name ?? "Nhóm"} ({clsNames})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => deleteGroupMut.mutate(lg.id)}
+                              disabled={deleteGroupMut.isPending}
+                              title="Xoá lớp ghép này"
+                              className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                        {weekdays.map((wd) =>
+                          afternoonPeriods.map((p) => {
+                            const match = lg.weekday === wd && lg.period_id === p.id;
+                            return (
+                              <td
+                                key={`lg-${lg.id}-${wd}-${p.id}`}
+                                className={`border border-slate-300 px-1.5 py-1 text-center ${
+                                  match ? "bg-indigo-100 text-indigo-900 font-semibold" : "text-slate-300"
+                                }`}
+                              >
+                                {match ? `${subj?.name ?? ""} - ${tch?.code ?? ""}` : ""}
+                              </td>
+                            );
+                          }),
+                        )}
+                      </tr>
+                    );
+                  })}
+                </>
+              )}
             </tbody>
           </table>
         )}
